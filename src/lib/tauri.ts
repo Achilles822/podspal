@@ -5,6 +5,7 @@ import {
   DEFAULT_SETTINGS,
   type AdapterStatus,
   type AppSettings,
+  type PairedAppleDevice,
   type PodsSnapshot,
 } from "../types/pods";
 
@@ -12,6 +13,7 @@ export const EVENTS = {
   STATE_UPDATED: "pods://state-updated",
   POPUP_TRIGGER: "pods://popup-trigger",
   ADAPTER_STATUS: "pods://adapter-status",
+  PAIRED_UPDATED: "pods://paired-updated",
 } as const;
 
 export function isTauriRuntime(): boolean {
@@ -21,6 +23,11 @@ export function isTauriRuntime(): boolean {
 export async function getSnapshot(): Promise<PodsSnapshot | null> {
   if (!isTauriRuntime()) return null;
   return invoke<PodsSnapshot | null>("get_snapshot");
+}
+
+export async function getPairedDevices(): Promise<PairedAppleDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PairedAppleDevice[]>("get_paired_devices");
 }
 
 export async function getAdapterStatus(): Promise<AdapterStatus> {

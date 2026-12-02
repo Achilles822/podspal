@@ -53,8 +53,10 @@ export function PopupView() {
 
     const unlisteners: Array<() => void> = [];
 
-    subscribeEvent<PodsSnapshot>(EVENTS.STATE_UPDATED, (next) => {
-      setSnapshot(next);
+    subscribeEvent<PodsSnapshot | null>(EVENTS.STATE_UPDATED, (next) => {
+      if (next) {
+        setSnapshot(next);
+      }
     }).then((fn) => unlisteners.push(fn));
 
     subscribeEvent<PodsSnapshot>(EVENTS.POPUP_TRIGGER, async (next) => {

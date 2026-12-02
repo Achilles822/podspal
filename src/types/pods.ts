@@ -37,6 +37,11 @@ export interface AppSettings {
   launchAtStartup: boolean;
 }
 
+export interface PairedAppleDevice {
+  modelId: number;
+  name: string;
+}
+
 export type AdapterStatus =
   | { status: "active" }
   | { status: "bluetooth-off" }

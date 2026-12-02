@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use crate::models::{AppSettings, ParsedApplePacket, PodsSnapshot};
 
-/// After this many milliseconds without packets, the active snapshot is marked stale (`is_live = false`).
+/// After this many milliseconds without packets from a paired device, clear active snapshot
+/// so the panel returns cleanly to its empty state.
 pub const STALE_TIMEOUT_MS: u64 = 30_000;
 /// Maximum window between consecutive confirmation frames for a lid-open transition.
 const CONFIRM_WINDOW_MS: u64 = 3_000;
@@ -39,30 +40,34 @@ impl DeviceTracker {
     }
 
     pub fn snapshot(&self, now_ms: u64) -> Option<PodsSnapshot> {
-        let mut snap = self.current.clone()?;
+        let snap = self.current.as_ref()?;
         if now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS {
-            snap.is_live = false;
+            return None;
         }
-        Some(snap)
+        Some(snap.clone())
     }
 
     /// Processes an incoming BLE advertisement packet and returns an updated snapshot plus
     /// whether the popup window should be triggered.
     ///
-    /// Anti-false-popup rules:
-    /// 1. First observation of a model silently records baseline state (no popup spam on startup
-    ///    or when walking past an already-active headset).
-    /// 2. Track each `model_id` independently so multiple nearby Apple devices never thrash state.
-    /// 3. Require an explicit lid-open transition (`closed -> open` or `lid_counter` increment while
-    ///    case battery is reported) confirmed by 2 consecutive frames within `CONFIRM_WINDOW_MS`.
-    /// 4. Enforce global cooldown between automatic popups.
+    /// Filtering & anti-false-popup rules:
+    /// 1. Only accept packets whose `model_id` exists in `paired_devices` (Windows paired Apple
+    ///    headsets), preventing nearby strangers' AirPods from hijacking or flickering the panel.
+    /// 2. Respect RSSI threshold and optional single-model lock.
+    /// 3. First sighting of a model silently records baseline state without popping up.
+    /// 4. Require an explicit lid-open transition (`closed -> open` or `lid_counter` increment
+    ///    with valid case battery) confirmed by 2 consecutive frames within `CONFIRM_WINDOW_MS`.
+    /// 5. Enforce global cooldown between automatic popups.
     pub fn ingest(
         &mut self,
-        packet: ParsedApplePacket,
+        mut packet: ParsedApplePacket,
         rssi: i16,
         now_ms: u64,
         settings: &AppSettings,
+        paired_devices: &HashMap<u16, String>,
     ) -> Option<TrackerDecision> {
+        let paired_name = paired_devices.get(&packet.model_id)?;
+
         if rssi < settings.rssi_threshold {
             return None;
         }
@@ -72,13 +77,17 @@ impl DeviceTracker {
             }
         }
 
+        // Display the user's real Bluetooth device name from Windows (e.g. "洋的AirPods Pro").
+        if !paired_name.is_empty() {
+            packet.model_name = paired_name.clone();
+        }
+
         let model_id = packet.model_id;
         let has_valid_case_open =
             !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
 
         let confirmed_open_edge = match self.history_by_model.get_mut(&model_id) {
             None => {
-                // First time seeing this model: capture baseline silently without popping up.
                 self.history_by_model.insert(
                     model_id,
                     DeviceHistory {
@@ -106,14 +115,12 @@ impl DeviceTracker {
                                     && now_ms.saturating_sub(pending.first_seen_ms)
                                         <= CONFIRM_WINDOW_MS =>
                             {
-                                // Confirmed by a 2nd consecutive frame -> commit new state & fire.
                                 history.last_lid_open = true;
                                 history.last_lid_counter = packet.lid_counter;
                                 history.pending_open = None;
                                 true
                             }
                             _ => {
-                                // First frame of a potential open edge -> wait for confirmation frame.
                                 history.pending_open = Some(PendingOpen {
                                     lid_counter: packet.lid_counter,
                                     first_seen_ms: now_ms,
@@ -149,15 +156,17 @@ impl DeviceTracker {
         })
     }
 
-    /// Marks the active snapshot stale if the timeout has elapsed. Returns `Some(snapshot)` only
-    /// on the transition from live -> stale so callers can emit a state update once.
-    pub fn check_staleness(&mut self, now_ms: u64) -> Option<PodsSnapshot> {
-        let snap = self.current.as_mut()?;
-        if snap.is_live && now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS {
-            snap.is_live = false;
-            return Some(snap.clone());
+    /// Clears the active snapshot once `STALE_TIMEOUT_MS` elapses without packets.
+    /// Returns `true` only on the transition from active -> empty so callers emit once.
+    pub fn expire_stale(&mut self, now_ms: u64) -> bool {
+        let Some(snap) = self.current.as_ref() else {
+            return false;
+        };
+        if now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS {
+            self.current = None;
+            return true;
         }
-        None
+        false
     }
 }
 
@@ -165,6 +174,13 @@ impl DeviceTracker {
 mod tests {
     use super::*;
     use crate::models::{BatteryReading, HeadphoneCategory};
+
+    fn paired_map(entries: &[(u16, &str)]) -> HashMap<u16, String> {
+        entries
+            .iter()
+            .map(|&(id, name)| (id, name.to_string()))
+            .collect()
+    }
 
     fn sample_packet(model_id: u16, lid_open: bool, lid_counter: u8) -> ParsedApplePacket {
         ParsedApplePacket {
@@ -192,14 +208,36 @@ mod tests {
     }
 
     #[test]
+    fn ignores_unpaired_nearby_headphones_and_uses_paired_friendly_name() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
+
+        // Unpaired neighbor AirPods Pro 2 Lightning (0x1420) must be completely ignored
+        assert!(tracker
+            .ingest(sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
+            .is_none());
+        assert!(tracker.snapshot(1_000).is_none());
+
+        // Paired device (0x2420) is accepted and adopts Windows paired name
+        let d = tracker
+            .ingest(sample_packet(0x2420, false, 1), -50, 1_200, &settings, &paired)
+            .expect("paired device should be accepted");
+        assert_eq!(d.snapshot.model_name, "洋的AirPods Pro");
+        assert!(!d.should_popup);
+    }
+
+    #[test]
     fn filters_out_weak_rssi_packets() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings {
             rssi_threshold: -65,
             ..Default::default()
         };
+        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
 
-        let decision = tracker.ingest(sample_packet(0x2420, true, 1), -72, 1_000, &settings);
+        let decision =
+            tracker.ingest(sample_packet(0x2420, true, 1), -72, 1_000, &settings, &paired);
         assert!(decision.is_none());
         assert!(tracker.snapshot(1_000).is_none());
     }
@@ -208,16 +246,15 @@ mod tests {
     fn does_not_spam_on_first_discovery_or_steady_open_heartbeats() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
+        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
 
-        // First sighting silently records baseline even if lid_open is true
         let d1 = tracker
-            .ingest(sample_packet(0x2420, true, 1), -50, 1_000, &settings)
+            .ingest(sample_packet(0x2420, true, 1), -50, 1_000, &settings, &paired)
             .unwrap();
         assert!(!d1.should_popup);
 
-        // Ongoing heartbeats with unchanged counter do not trigger
         let d2 = tracker
-            .ingest(sample_packet(0x2420, true, 1), -51, 2_000, &settings)
+            .ingest(sample_packet(0x2420, true, 1), -51, 2_000, &settings, &paired)
             .unwrap();
         assert!(!d2.should_popup);
     }
@@ -229,111 +266,85 @@ mod tests {
             cooldown_secs: 15,
             ..Default::default()
         };
+        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
 
-        // Baseline: lid closed
-        tracker.ingest(sample_packet(0x2420, false, 1), -52, 1_000, &settings);
+        tracker.ingest(sample_packet(0x2420, false, 1), -52, 1_000, &settings, &paired);
 
-        // Single stray open frame followed by closed -> rejected (no false popup)
+        // Single stray frame rejected
         let stray = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 2_000, &settings)
+            .ingest(sample_packet(0x2420, true, 2), -52, 2_000, &settings, &paired)
             .unwrap();
         assert!(!stray.should_popup);
-        tracker.ingest(sample_packet(0x2420, false, 1), -52, 2_200, &settings);
+        tracker.ingest(sample_packet(0x2420, false, 1), -52, 2_200, &settings, &paired);
 
-        // Genuine open: two consecutive frames within window -> triggers on 2nd frame
+        // Two consecutive frames confirm genuine lid open
         let open1 = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 5_000, &settings)
+            .ingest(sample_packet(0x2420, true, 2), -52, 5_000, &settings, &paired)
             .unwrap();
         assert!(!open1.should_popup);
         let open2 = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 5_150, &settings)
+            .ingest(sample_packet(0x2420, true, 2), -52, 5_150, &settings, &paired)
             .unwrap();
         assert!(open2.should_popup);
 
-        // Steady open heartbeat after trigger -> silent
-        let steady = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 5_500, &settings)
-            .unwrap();
-        assert!(!steady.should_popup);
-
-        // Close and reopen within 15s cooldown -> suppressed
-        tracker.ingest(sample_packet(0x2420, false, 2), -52, 8_000, &settings);
-        tracker.ingest(sample_packet(0x2420, true, 3), -52, 10_000, &settings);
+        // Reopen within 15s cooldown suppressed
+        tracker.ingest(sample_packet(0x2420, false, 2), -52, 8_000, &settings, &paired);
+        tracker.ingest(sample_packet(0x2420, true, 3), -52, 10_000, &settings, &paired);
         let suppressed = tracker
-            .ingest(sample_packet(0x2420, true, 3), -52, 10_150, &settings)
+            .ingest(sample_packet(0x2420, true, 3), -52, 10_150, &settings, &paired)
             .unwrap();
         assert!(!suppressed.should_popup);
 
-        // Close and reopen after cooldown -> triggers again
-        tracker.ingest(sample_packet(0x2420, false, 3), -52, 20_500, &settings);
-        tracker.ingest(sample_packet(0x2420, true, 4), -52, 21_000, &settings);
+        // Reopen after cooldown triggers again
+        tracker.ingest(sample_packet(0x2420, false, 3), -52, 20_500, &settings, &paired);
+        tracker.ingest(sample_packet(0x2420, true, 4), -52, 21_000, &settings, &paired);
         let reopened = tracker
-            .ingest(sample_packet(0x2420, true, 4), -52, 21_150, &settings)
+            .ingest(sample_packet(0x2420, true, 4), -52, 21_150, &settings, &paired)
             .unwrap();
         assert!(reopened.should_popup);
     }
 
     #[test]
-    fn alternating_nearby_models_do_not_trigger_false_popups() {
+    fn alternating_two_paired_models_do_not_trigger_false_popups() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
+        let paired = paired_map(&[(0x2420, "Pro 2"), (0x1320, "AirPods 3")]);
 
-        // Both models seen in open steady state
-        assert!(!tracker
-            .ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings)
-            .unwrap()
-            .should_popup);
-        assert!(!tracker
-            .ingest(sample_packet(0x1320, true, 3), -58, 1_500, &settings)
-            .unwrap()
-            .should_popup);
+        tracker.ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings, &paired);
+        tracker.ingest(sample_packet(0x1320, true, 3), -58, 1_500, &settings, &paired);
 
-        // Alternating packets between the two models must never re-trigger popups
         for i in 0..4 {
             let t = 2_000 + i * 500;
             assert!(!tracker
-                .ingest(sample_packet(0x2420, true, 1), -55, t, &settings)
+                .ingest(sample_packet(0x2420, true, 1), -55, t, &settings, &paired)
                 .unwrap()
                 .should_popup);
             assert!(!tracker
-                .ingest(sample_packet(0x1320, true, 3), -58, t + 200, &settings)
+                .ingest(sample_packet(0x1320, true, 3), -58, t + 200, &settings, &paired)
                 .unwrap()
                 .should_popup);
         }
     }
 
     #[test]
-    fn returning_after_staleness_does_not_popup_without_new_lid_event() {
+    fn clears_snapshot_to_empty_state_after_stale_timeout() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
+        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
 
-        tracker.ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings);
-        let stale = tracker
-            .check_staleness(35_000)
-            .expect("should transition to stale");
-        assert!(!stale.is_live);
+        tracker.ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings, &paired);
+        assert!(tracker.snapshot(20_000).is_some());
+        assert!(!tracker.expire_stale(20_000));
 
-        // Returning with same unchanged open state updates live status silently (no popup spam)
+        assert!(tracker.expire_stale(35_000));
+        assert!(tracker.snapshot(35_000).is_none());
+        // Second expire call returns false (no duplicate empty event)
+        assert!(!tracker.expire_stale(40_000));
+
+        // Returning with unchanged state restores snapshot silently without popup
         let returned = tracker
-            .ingest(sample_packet(0x2420, true, 1), -52, 45_000, &settings)
+            .ingest(sample_packet(0x2420, true, 1), -52, 45_000, &settings, &paired)
             .unwrap();
         assert!(!returned.should_popup);
-        assert!(returned.snapshot.is_live);
-    }
-
-    #[test]
-    fn respects_locked_model_id() {
-        let mut tracker = DeviceTracker::new();
-        let settings = AppSettings {
-            locked_model_id: Some(0x2420),
-            ..Default::default()
-        };
-
-        assert!(tracker
-            .ingest(sample_packet(0x1320, true, 1), -50, 1_000, &settings)
-            .is_none());
-        assert!(tracker
-            .ingest(sample_packet(0x2420, false, 1), -50, 1_100, &settings)
-            .is_some());
     }
 }

@@ -10,8 +10,12 @@ vi.mock("../lib/tauri", () => ({
     STATE_UPDATED: "pods://state-updated",
     POPUP_TRIGGER: "pods://popup-trigger",
     ADAPTER_STATUS: "pods://adapter-status",
+    PAIRED_UPDATED: "pods://paired-updated",
   },
   getSnapshot: vi.fn().mockResolvedValue(null),
+  getPairedDevices: vi
+    .fn()
+    .mockResolvedValue([{ modelId: 0x2420, name: "洋的AirPods Pro" }]),
   getAdapterStatus: vi.fn().mockResolvedValue({ status: "active" }),
   getSettings: vi.fn().mockResolvedValue({
     popupPosition: "bottom-center",
@@ -28,12 +32,13 @@ vi.mock("../lib/tauri", () => ({
 }));
 
 describe("PanelView", () => {
-  it("renders clean waiting state without demo controls or transparency toggle", async () => {
+  it("renders paired empty state without demo controls or transparency toggle", async () => {
     render(<PanelView />);
 
     expect(await screen.findByText("PodsPal")).toBeInTheDocument();
     expect(screen.getByText("蓝牙监听中")).toBeInTheDocument();
-    expect(screen.getByText("等待附近 AirPods / Beats 信号")).toBeInTheDocument();
+    expect(screen.getByText("未检测到已配对耳机")).toBeInTheDocument();
+    expect(screen.getByText(/洋的AirPods Pro/)).toBeInTheDocument();
     expect(screen.queryByText("液态玻璃弹窗预览")).not.toBeInTheDocument();
     expect(screen.queryByText("桌面 Acrylic 穿透")).not.toBeInTheDocument();
   });

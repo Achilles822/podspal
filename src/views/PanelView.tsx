@@ -14,6 +14,7 @@ import { formatRelativeTime, formatRssiLabel } from "../lib/battery";
 import {
   EVENTS,
   getAdapterStatus,
+  getPairedDevices,
   getSettings,
   getSnapshot,
   hidePanelWindow,
@@ -25,6 +26,7 @@ import {
   DEFAULT_SETTINGS,
   type AdapterStatus,
   type AppSettings,
+  type PairedAppleDevice,
   type PodsSnapshot,
   type PopupPosition,
 } from "../types/pods";
@@ -48,6 +50,7 @@ function rssiToPreset(rssi: number): string {
 
 export function PanelView() {
   const [snapshot, setSnapshot] = useState<PodsSnapshot | null>(null);
+  const [pairedDevices, setPairedDevices] = useState<PairedAppleDevice[]>([]);
   const [adapterStatus, setAdapterStatus] = useState<AdapterStatus>({
     status: "active",
   });
@@ -58,13 +61,15 @@ export function PanelView() {
     let mounted = true;
 
     async function bootstrap() {
-      const [snap, status, loadedSettings] = await Promise.all([
+      const [snap, paired, status, loadedSettings] = await Promise.all([
         getSnapshot(),
+        getPairedDevices(),
         getAdapterStatus(),
         getSettings(),
       ]);
       if (!mounted) return;
       setSnapshot(snap);
+      setPairedDevices(paired);
       setAdapterStatus(status);
       setSettings(loadedSettings);
     }
@@ -73,9 +78,13 @@ export function PanelView() {
 
     const unlisteners: Array<() => void> = [];
 
-    subscribeEvent<PodsSnapshot>(EVENTS.STATE_UPDATED, (next) => {
+    subscribeEvent<PodsSnapshot | null>(EVENTS.STATE_UPDATED, (next) => {
       setSnapshot(next);
       setNowMs(Date.now());
+    }).then((fn) => unlisteners.push(fn));
+
+    subscribeEvent<PairedAppleDevice[]>(EVENTS.PAIRED_UPDATED, (list) => {
+      setPairedDevices(list);
     }).then((fn) => unlisteners.push(fn));
 
     subscribeEvent<AdapterStatus>(EVENTS.ADAPTER_STATUS, (next) => {
@@ -118,6 +127,8 @@ export function PanelView() {
         : adapterStatus.status === "unavailable"
           ? "未检测到蓝牙"
           : "监听异常";
+
+  const pairedNames = pairedDevices.map((d) => d.name).join("、");
 
   return (
     <div className="window-viewport">
@@ -218,11 +229,7 @@ export function PanelView() {
 
                     <div className="device-meta-line">
                       <span>{formatRssiLabel(snapshot.rssi)}</span>
-                      <span>
-                        {snapshot.isLive
-                          ? formatRelativeTime(snapshot.lastSeenMs, nowMs)
-                          : `信号已离开 · ${formatRelativeTime(snapshot.lastSeenMs, nowMs)}`}
-                      </span>
+                      <span>{formatRelativeTime(snapshot.lastSeenMs, nowMs)}</span>
                     </div>
                   </>
                 ) : (
@@ -230,9 +237,15 @@ export function PanelView() {
                     <div className="empty-icon">
                       <Headphones size={20} />
                     </div>
-                    <div className="empty-title">等待附近 AirPods / Beats 信号</div>
+                    <div className="empty-title">
+                      {pairedDevices.length > 0
+                        ? "未检测到已配对耳机"
+                        : "暂未发现已配对的 Apple 耳机"}
+                    </div>
                     <div className="empty-subtitle">
-                      打开充电盒盖时将自动弹出电量卡片，日常后台静默运行。
+                      {pairedDevices.length > 0
+                        ? `已绑定「${pairedNames}」，打开充电盒盖或靠近电脑时将自动显示电量。`
+                        : "请先在 Windows 蓝牙设置中配对你的 AirPods 或 Beats。"}
                     </div>
                   </div>
                 )}
@@ -287,12 +300,12 @@ export function PanelView() {
                   />
                 </div>
 
-                {snapshot && (
+                {snapshot && pairedDevices.length > 1 && (
                   <div className="setting-row">
                     <div className="setting-label-group">
                       <span className="setting-label">仅响应当前机型</span>
                       <span className="setting-hint">
-                        屏蔽周围其他型号（{snapshot.modelName}）
+                        仅关注 {snapshot.modelName}
                       </span>
                     </div>
                     <Switch

@@ -158,7 +158,10 @@ pub fn parse_proximity_pairing(payload: &[u8]) -> Option<ParsedApplePacket> {
     if payload.len() < MIN_PAYLOAD_LEN {
         return None;
     }
-    if payload[0] != PROXIMITY_PAIRING_TYPE || payload[1] != PROXIMITY_PAIRING_LENGTH {
+    if payload[0] != PROXIMITY_PAIRING_TYPE
+        || payload[1] != PROXIMITY_PAIRING_LENGTH
+        || payload[2] != 0x01
+    {
         return None;
     }
 

@@ -5,6 +5,7 @@ pub mod settings;
 pub mod state;
 pub mod window;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::ble::paired::{load_paired_apple_devices, paired_devices_list, PairedAppleDevice};
 use crate::ble::watcher::BleWatcherHandle;
 use crate::models::{AdapterStatus, AppSettings, ParsedApplePacket, PodsSnapshot};
 use crate::settings::{load_settings, save_settings};
@@ -25,15 +27,18 @@ use crate::window::manager::{
 };
 
 const TRAY_ID: &str = "main-tray";
+const DEFAULT_TRAY_TOOLTIP: &str = "PodsPal — 未检测到已配对耳机";
 const EVENT_STATE_UPDATED: &str = "pods://state-updated";
 const EVENT_POPUP_TRIGGER: &str = "pods://popup-trigger";
 const EVENT_ADAPTER_STATUS: &str = "pods://adapter-status";
+const EVENT_PAIRED_UPDATED: &str = "pods://paired-updated";
 
 pub struct AppState {
     pub tracker: Mutex<DeviceTracker>,
     pub settings: Mutex<AppSettings>,
     pub settings_path: PathBuf,
     pub adapter_status: Mutex<AdapterStatus>,
+    pub paired_devices: Mutex<HashMap<u16, String>>,
     pub watcher: Mutex<Option<BleWatcherHandle>>,
     pub last_panel_blur_ms: AtomicU64,
 }
@@ -52,17 +57,22 @@ fn process_packet(app: &AppHandle, packet: ParsedApplePacket, rssi: i16) {
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
+    let paired = state
+        .paired_devices
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
 
     let decision = {
         let Ok(mut tracker) = state.tracker.lock() else {
             return;
         };
-        tracker.ingest(packet, rssi, now_ms(), &settings)
+        tracker.ingest(packet, rssi, now_ms(), &settings, &paired)
     };
 
     if let Some(decision) = decision {
-        update_tray_tooltip(app, &decision.snapshot);
-        let _ = app.emit(EVENT_STATE_UPDATED, &decision.snapshot);
+        update_tray_tooltip(app, Some(&decision.snapshot));
+        let _ = app.emit(EVENT_STATE_UPDATED, Some(&decision.snapshot));
 
         if decision.should_popup {
             let _ = app.emit(EVENT_POPUP_TRIGGER, &decision.snapshot);
@@ -71,9 +81,12 @@ fn process_packet(app: &AppHandle, packet: ParsedApplePacket, rssi: i16) {
     }
 }
 
-fn update_tray_tooltip(app: &AppHandle, snapshot: &PodsSnapshot) {
+fn update_tray_tooltip(app: &AppHandle, snapshot: Option<&PodsSnapshot>) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(&snapshot.tray_summary()));
+        let text = snapshot
+            .map(PodsSnapshot::tray_summary)
+            .unwrap_or_else(|| DEFAULT_TRAY_TOOLTIP.to_string());
+        let _ = tray.set_tooltip(Some(&text));
     }
 }
 
@@ -140,7 +153,7 @@ fn setup_tray(app: &AppHandle, initial_autostart: bool) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("PodsPal — 等待附近 AirPods / Beats 信号")
+        .tooltip(DEFAULT_TRAY_TOOLTIP)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_panel" => show_panel(app),
@@ -190,6 +203,15 @@ fn setup_tray(app: &AppHandle, initial_autostart: bool) -> tauri::Result<()> {
 #[tauri::command]
 fn get_snapshot(state: State<'_, AppState>) -> Option<PodsSnapshot> {
     state.tracker.lock().ok()?.snapshot(now_ms())
+}
+
+#[tauri::command]
+fn get_paired_devices(state: State<'_, AppState>) -> Vec<PairedAppleDevice> {
+    state
+        .paired_devices
+        .lock()
+        .map(|m| paired_devices_list(&m))
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -248,6 +270,13 @@ fn hide_panel_window(app: AppHandle) {
 
 #[tauri::command]
 fn restart_ble_watcher(app: AppHandle) -> AdapterStatus {
+    let state = app.state::<AppState>();
+    let refreshed = load_paired_apple_devices();
+    let list = paired_devices_list(&refreshed);
+    if let Ok(mut guard) = state.paired_devices.lock() {
+        *guard = refreshed;
+    }
+    let _ = app.emit(EVENT_PAIRED_UPDATED, &list);
     start_or_restart_ble(&app)
 }
 
@@ -269,12 +298,14 @@ pub fn run() {
             let settings_path = config_dir.join("settings.json");
             let loaded_settings = load_settings(&settings_path);
             let initial_autostart = loaded_settings.launch_at_startup;
+            let initial_paired = load_paired_apple_devices();
 
             app.manage(AppState {
                 tracker: Mutex::new(DeviceTracker::new()),
                 settings: Mutex::new(loaded_settings),
                 settings_path,
                 adapter_status: Mutex::new(AdapterStatus::Unavailable),
+                paired_devices: Mutex::new(initial_paired),
                 watcher: Mutex::new(None),
                 last_panel_blur_ms: AtomicU64::new(0),
             });
@@ -299,20 +330,41 @@ pub fn run() {
 
             let _ = start_or_restart_ble(handle);
 
-            let stale_app = handle.clone();
+            // Background task: expire stale device snapshots back to empty state & refresh
+            // Windows paired Apple device list so newly paired/removed headsets sync automatically.
+            let bg_app = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let mut interval = tokio::time::interval(Duration::from_secs(5));
                 loop {
                     interval.tick().await;
-                    let stale_snap = {
-                        let state = stale_app.state::<AppState>();
-                        let Ok(mut tracker) = state.tracker.lock() else {
-                            continue;
-                        };
-                        tracker.check_staleness(now_ms())
+                    let state = bg_app.state::<AppState>();
+
+                    let expired = state
+                        .tracker
+                        .lock()
+                        .map(|mut t| t.expire_stale(now_ms()))
+                        .unwrap_or(false);
+                    if expired {
+                        update_tray_tooltip(&bg_app, None);
+                        let _ = bg_app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+                    }
+
+                    let latest_paired = load_paired_apple_devices();
+                    let changed = {
+                        if let Ok(mut guard) = state.paired_devices.lock() {
+                            if *guard != latest_paired {
+                                *guard = latest_paired.clone();
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
                     };
-                    if let Some(snap) = stale_snap {
-                        let _ = stale_app.emit(EVENT_STATE_UPDATED, &snap);
+                    if changed {
+                        let list = paired_devices_list(&latest_paired);
+                        let _ = bg_app.emit(EVENT_PAIRED_UPDATED, &list);
                     }
                 }
             });
@@ -321,6 +373,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            get_paired_devices,
             get_adapter_status,
             get_settings,
             update_settings,
