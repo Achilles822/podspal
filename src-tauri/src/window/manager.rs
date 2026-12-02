@@ -5,58 +5,33 @@ use crate::models::PopupPosition;
 pub const POPUP_LABEL: &str = "popup";
 pub const PANEL_LABEL: &str = "panel";
 
-/// Applies Windows 11 rounded corners and optional native Acrylic vibrancy.
-/// Returns `true` when native Acrylic is active; `false` when fallen back to self-contained glass.
-pub fn configure_glass_window(
-    window: &WebviewWindow,
-    enable_acrylic: bool,
-    no_activate: bool,
-) -> bool {
+/// Configures frameless transparent glass windows with crisp CSS-driven rounded corners
+/// (disabling Win11's fixed 8px DWM frame rounding so corners match 1:1).
+pub fn configure_glass_window(window: &WebviewWindow, is_tool_window: bool) {
     #[cfg(target_os = "windows")]
     {
-        if no_activate {
+        disable_dwm_rounding(window);
+        if is_tool_window {
             apply_tool_window_style(window);
-        }
-        if enable_acrylic {
-            // Native Acrylic requires matching Win11 8px DWM rounding so the OS backdrop aligns
-            // with the frontend container radius.
-            apply_win11_corner_preference(window, true);
-            match window_vibrancy::apply_acrylic(window, Some((255, 255, 255, 8))) {
-                Ok(_) => true,
-                Err(_) => {
-                    let _ = window_vibrancy::clear_acrylic(window);
-                    apply_win11_corner_preference(window, false);
-                    false
-                }
-            }
-        } else {
-            let _ = window_vibrancy::clear_acrylic(window);
-            apply_win11_corner_preference(window, false);
-            false
         }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (window, enable_acrylic, no_activate);
-        false
+        let _ = (window, is_tool_window);
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_win11_corner_preference(window: &WebviewWindow, rounded: bool) {
+fn disable_dwm_rounding(window: &WebviewWindow) {
     use std::ffi::c_void;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     };
 
     if let Ok(hwnd) = window.hwnd() {
-        let preference = if rounded {
-            DWMWCP_ROUND
-        } else {
-            DWMWCP_DONOTROUND
-        };
+        let preference = DWMWCP_DONOTROUND;
         unsafe {
             let _ = DwmSetWindowAttribute(
                 HWND(hwnd.0),
@@ -124,7 +99,7 @@ pub fn position_panel(window: &WebviewWindow) {
     let scale = monitor.scale_factor();
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
         (368.0 * scale) as u32,
-        (504.0 * scale) as u32,
+        (456.0 * scale) as u32,
     ));
 
     let margin = (4.0 * scale).round() as i32;
@@ -142,14 +117,11 @@ pub fn position_panel(window: &WebviewWindow) {
 }
 
 pub fn show_popup_no_activate(app: &AppHandle, position: PopupPosition) {
-    // Keep popup and panel mutually exclusive so two translucent windows never stack.
     hide_panel(app);
     let Some(window) = app.get_webview_window(POPUP_LABEL) else {
         return;
     };
     position_popup(&window, position);
-    // `popup` has `"focus": false` in tauri.conf.json, so tao shows it via SW_SHOWNOACTIVATE
-    // while keeping its internal WindowFlags::VISIBLE in sync for subsequent hide() calls.
     let _ = window.show();
 }
 

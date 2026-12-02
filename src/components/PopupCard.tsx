@@ -7,7 +7,6 @@ import { HeadphoneArtwork } from "./HeadphoneArtwork";
 
 interface PopupCardProps {
   snapshot: PodsSnapshot;
-  acrylicActive: boolean;
   progressRatio?: number;
   onDismiss?: () => void;
   onMouseEnter?: () => void;
@@ -16,22 +15,15 @@ interface PopupCardProps {
 
 export function PopupCard({
   snapshot,
-  acrylicActive,
   progressRatio,
   onDismiss,
   onMouseEnter,
   onMouseLeave,
 }: PopupCardProps) {
   return (
-    <div
-      className={`window-viewport ${
-        acrylicActive ? "mode-acrylic" : "mode-transparent"
-      }`}
-    >
+    <div className="window-viewport">
       <div
-        className={`window-shell ${
-          acrylicActive ? "shell-acrylic" : "shell-transparent"
-        }`}
+        className="window-shell"
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
       >
@@ -43,60 +35,55 @@ export function PopupCard({
         />
 
         <Glass variant="clear" className="glass-surface">
-        <div className="popup-inner">
-          <div className="popup-header">
-            <div className="popup-title-group">
-              <span
-                className={`live-dot ${
-                  snapshot.isDemo ? "demo" : snapshot.isLive ? "" : "stale"
-                }`}
-              />
-              <span className="popup-title">{snapshot.modelName}</span>
-              {snapshot.isDemo && <span className="popup-badge">演示</span>}
+          <div className="popup-inner">
+            <div className="popup-header">
+              <div className="popup-title-group">
+                <span className={`live-dot ${snapshot.isLive ? "" : "stale"}`} />
+                <span className="popup-title">{snapshot.modelName}</span>
+              </div>
+              {onDismiss && (
+                <Button
+                  variant="glass"
+                  size="sm"
+                  icon={<X size={13} />}
+                  aria-label="关闭弹窗"
+                  onClick={onDismiss}
+                />
+              )}
             </div>
-            {onDismiss && (
-              <Button
-                variant="glass"
-                size="sm"
-                icon={<X size={13} />}
-                aria-label="关闭弹窗"
-                onClick={onDismiss}
+
+            <div className="artwork-stage">
+              <HeadphoneArtwork
+                category={snapshot.category}
+                accentHex={snapshot.accentHex}
               />
+            </div>
+
+            {snapshot.isSingleUnit ? (
+              <div className="capsules-grid single">
+                <BatteryCapsule label="耳机电量" badge="🎧" reading={snapshot.left} />
+              </div>
+            ) : (
+              <div className="capsules-grid">
+                <BatteryCapsule label="左耳" badge="L" reading={snapshot.left} />
+                <BatteryCapsule label="右耳" badge="R" reading={snapshot.right} />
+                <BatteryCapsule label="充电盒" badge="盒" reading={snapshot.case} />
+              </div>
+            )}
+
+            {typeof progressRatio === "number" && (
+              <div className="popup-progress-track" aria-hidden="true">
+                <div
+                  className="popup-progress-fill"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, progressRatio * 100))}%`,
+                    background: snapshot.accentHex,
+                  }}
+                />
+              </div>
             )}
           </div>
-
-          <div className="artwork-stage">
-            <HeadphoneArtwork
-              category={snapshot.category}
-              accentHex={snapshot.accentHex}
-            />
-          </div>
-
-          {snapshot.isSingleUnit ? (
-            <div className="capsules-grid single">
-              <BatteryCapsule label="耳机电量" badge="🎧" reading={snapshot.left} />
-            </div>
-          ) : (
-            <div className="capsules-grid">
-              <BatteryCapsule label="左耳" badge="L" reading={snapshot.left} />
-              <BatteryCapsule label="右耳" badge="R" reading={snapshot.right} />
-              <BatteryCapsule label="充电盒" badge="盒" reading={snapshot.case} />
-            </div>
-          )}
-
-          {typeof progressRatio === "number" && (
-            <div className="popup-progress-track" aria-hidden="true">
-              <div
-                className="popup-progress-fill"
-                style={{
-                  width: `${Math.max(0, Math.min(100, progressRatio * 100))}%`,
-                  background: snapshot.accentHex,
-                }}
-              />
-            </div>
-          )}
-        </div>
-      </Glass>
+        </Glass>
       </div>
     </div>
   );

@@ -18,7 +18,6 @@ const sampleAirPodsPro: PodsSnapshot = {
   rssi: -50,
   lastSeenMs: 1_000,
   isLive: true,
-  isDemo: false,
 };
 
 describe("PopupCard", () => {
@@ -27,7 +26,6 @@ describe("PopupCard", () => {
     render(
       <PopupCard
         snapshot={sampleAirPodsPro}
-        acrylicActive={true}
         progressRatio={0.6}
         onDismiss={onDismiss}
       />
@@ -52,13 +50,11 @@ describe("PopupCard", () => {
       left: { level: 70, charging: false },
       right: { level: null, charging: false },
       case: { level: null, charging: false },
-      isDemo: true,
     };
 
-    render(<PopupCard snapshot={maxSnap} acrylicActive={false} />);
+    render(<PopupCard snapshot={maxSnap} />);
 
     expect(screen.getByText("AirPods Max (USB-C)")).toBeInTheDocument();
-    expect(screen.getByText("演示")).toBeInTheDocument();
     expect(screen.getByText("耳机电量")).toBeInTheDocument();
     expect(screen.getByText("70%")).toBeInTheDocument();
     expect(screen.queryByText("充电盒")).not.toBeInTheDocument();

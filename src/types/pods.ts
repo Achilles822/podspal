@@ -24,7 +24,6 @@ export interface PodsSnapshot {
   rssi: number;
   lastSeenMs: number;
   isLive: boolean;
-  isDemo: boolean;
 }
 
 export type PopupPosition = "bottom-center" | "bottom-right";
@@ -35,7 +34,6 @@ export interface AppSettings {
   rssiThreshold: number;
   cooldownSecs: number;
   lockedModelId: number | null;
-  enableAcrylic: boolean;
   launchAtStartup: boolean;
 }
 
@@ -49,8 +47,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   popupPosition: "bottom-center",
   popupDurationSecs: 5,
   rssiThreshold: -65,
-  cooldownSecs: 8,
+  cooldownSecs: 15,
   lockedModelId: null,
-  enableAcrylic: false,
   launchAtStartup: false,
 };

@@ -5,7 +5,6 @@ import {
   BluetoothOff,
   Headphones,
   RefreshCw,
-  Sparkles,
   X,
 } from "lucide-react";
 
@@ -17,11 +16,9 @@ import {
   getAdapterStatus,
   getSettings,
   getSnapshot,
-  getVibrancyState,
   hidePanelWindow,
   restartBleWatcher,
   subscribeEvent,
-  triggerDemoPopup,
   updateSettings,
 } from "../lib/tauri";
 import {
@@ -31,13 +28,6 @@ import {
   type PodsSnapshot,
   type PopupPosition,
 } from "../types/pods";
-
-const DEMO_MODELS = [
-  { key: "airpods-pro-2", label: "AirPods Pro 2" },
-  { key: "airpods-4", label: "AirPods 4" },
-  { key: "airpods-max", label: "AirPods Max" },
-  { key: "beats-fit-pro", label: "Beats Fit Pro" },
-] as const;
 
 const RSSI_PRESETS = [
   { value: "-55", label: "近距离" },
@@ -62,24 +52,21 @@ export function PanelView() {
     status: "active",
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [acrylicActive, setAcrylicActive] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let mounted = true;
 
     async function bootstrap() {
-      const [snap, status, loadedSettings, vibrancy] = await Promise.all([
+      const [snap, status, loadedSettings] = await Promise.all([
         getSnapshot(),
         getAdapterStatus(),
         getSettings(),
-        getVibrancyState(),
       ]);
       if (!mounted) return;
       setSnapshot(snap);
       setAdapterStatus(status);
       setSettings(loadedSettings);
-      setAcrylicActive(vibrancy);
     }
 
     bootstrap();
@@ -93,10 +80,6 @@ export function PanelView() {
 
     subscribeEvent<AdapterStatus>(EVENTS.ADAPTER_STATUS, (next) => {
       setAdapterStatus(next);
-    }).then((fn) => unlisteners.push(fn));
-
-    subscribeEvent<{ acrylicActive: boolean }>(EVENTS.VIBRANCY_CHANGED, (payload) => {
-      setAcrylicActive(payload.acrylicActive);
     }).then((fn) => unlisteners.push(fn));
 
     const clock = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -137,16 +120,8 @@ export function PanelView() {
           : "监听异常";
 
   return (
-    <div
-      className={`window-viewport ${
-        acrylicActive ? "mode-acrylic" : "mode-transparent"
-      }`}
-    >
-      <div
-        className={`window-shell ${
-          acrylicActive ? "shell-acrylic" : "shell-transparent"
-        }`}
-      >
+    <div className="window-viewport">
+      <div className="window-shell">
         <div
           className="ambient-orb"
           style={{
@@ -157,264 +132,198 @@ export function PanelView() {
         />
 
         <Glass variant="clear" className="glass-surface">
-        <div className="panel-inner">
-          {/* Header */}
-          <div className="panel-header">
-            <div className="brand-row">
-              <div className="brand-mark">
-                <Headphones size={14} strokeWidth={2.4} />
+          <div className="panel-inner">
+            {/* Header */}
+            <div className="panel-header">
+              <div className="brand-row">
+                <div className="brand-mark">
+                  <Headphones size={14} strokeWidth={2.4} />
+                </div>
+                <span className="brand-title">PodsPal</span>
+                <span className="status-pill">
+                  {adapterStatus.status === "active" ? (
+                    <Bluetooth size={11} color="#0A84FF" />
+                  ) : (
+                    <BluetoothOff size={11} color="#FF453A" />
+                  )}
+                  {statusText}
+                </span>
               </div>
-              <span className="brand-title">PodsPal</span>
-              <span className="status-pill">
-                {adapterStatus.status === "active" ? (
-                  <Bluetooth size={11} color="#0A84FF" />
-                ) : (
-                  <BluetoothOff size={11} color="#FF453A" />
-                )}
-                {statusText}
-              </span>
+
+              <Button
+                variant="glass"
+                size="sm"
+                icon={<X size={13} />}
+                aria-label="收起面板"
+                onClick={() => void hidePanelWindow()}
+              />
             </div>
 
-            <Button
-              variant="glass"
-              size="sm"
-              icon={<X size={13} />}
-              aria-label="收起面板"
-              onClick={() => void hidePanelWindow()}
-            />
-          </div>
-
-          <div className="panel-scroll">
-            {/* Bluetooth alert banner if off/error */}
-            {adapterStatus.status !== "active" && (
-              <div className="alert-banner">
-                <span>
-                  {adapterStatus.status === "bluetooth-off"
-                    ? "请开启 Windows 蓝牙以监听开盖信号"
-                    : adapterStatus.status === "error"
-                      ? adapterStatus.message
-                      : "未发现可用蓝牙适配器，可使用下方演示预览"}
-                </span>
-                <Button
-                  variant="glass"
-                  size="sm"
-                  icon={<RefreshCw size={12} />}
-                  aria-label="重试蓝牙监听"
-                  onClick={() => void handleRetryBluetooth()}
-                />
-              </div>
-            )}
-
-            {/* Live Device Status Card */}
-            <Glass variant="clear" className="device-card">
-              {snapshot ? (
-                <>
-                  <div className="device-card-top">
-                    <div className="popup-title-group">
-                      <span
-                        className={`live-dot ${
-                          snapshot.isDemo
-                            ? "demo"
-                            : snapshot.isLive
-                              ? ""
-                              : "stale"
-                        }`}
-                      />
-                      <span className="popup-title">{snapshot.modelName}</span>
-                      {snapshot.isDemo && <span className="popup-badge">演示</span>}
-                    </div>
-                    <Button
-                      variant="glass"
-                      size="sm"
-                      icon={<Sparkles size={12} />}
-                      aria-label="重新弹出卡片"
-                      onClick={() =>
-                        void triggerDemoPopup(
-                          snapshot.category === "air-pods-max"
-                            ? "airpods-max"
-                            : snapshot.category === "beats-buds"
-                              ? "beats-fit-pro"
-                              : snapshot.category === "air-pods"
-                                ? "airpods-4"
-                                : "airpods-pro-2"
-                        )
-                      }
-                    />
-                  </div>
-
-                  <div className="artwork-stage" style={{ height: 58 }}>
-                    <HeadphoneArtwork
-                      category={snapshot.category}
-                      accentHex={snapshot.accentHex}
-                      compact
-                    />
-                  </div>
-
-                  {snapshot.isSingleUnit ? (
-                    <div className="capsules-grid single">
-                      <BatteryCapsule
-                        label="耳机电量"
-                        badge="🎧"
-                        reading={snapshot.left}
-                      />
-                    </div>
-                  ) : (
-                    <div className="capsules-grid">
-                      <BatteryCapsule label="左耳" badge="L" reading={snapshot.left} />
-                      <BatteryCapsule label="右耳" badge="R" reading={snapshot.right} />
-                      <BatteryCapsule label="充电盒" badge="盒" reading={snapshot.case} />
-                    </div>
-                  )}
-
-                  <div className="device-meta-line">
-                    <span>{formatRssiLabel(snapshot.rssi)}</span>
-                    <span>
-                      {snapshot.isLive
-                        ? formatRelativeTime(snapshot.lastSeenMs, nowMs)
-                        : `信号已离开 · ${formatRelativeTime(snapshot.lastSeenMs, nowMs)}`}
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <div className="empty-state">
-                  <div className="empty-icon">
-                    <Headphones size={20} />
-                  </div>
-                  <div className="empty-title">打开 AirPods / Beats 充电盒即可弹窗</div>
-                  <div className="empty-subtitle">
-                    PodsPal 正在低功耗监听附近广播，无需安装驱动。也可以先预览液态玻璃弹窗效果：
-                  </div>
-                  <Button
-                    variant="filled"
-                    size="sm"
-                    icon={<Sparkles size={13} />}
-                    onClick={() => void triggerDemoPopup("airpods-pro-2")}
-                  >
-                    预览开盖弹窗
-                  </Button>
-                </div>
-              )}
-            </Glass>
-
-            {/* Settings Card */}
-            <Glass variant="clear" className="settings-card">
-              <div className="section-heading">弹窗与感应设置</div>
-
-              <div className="setting-row stacked">
-                <span className="setting-label">弹窗位置</span>
-                <SegmentedControl
-                  className="segmented-cols-2"
-                  size="sm"
-                  items={POSITION_OPTIONS}
-                  value={settings.popupPosition}
-                  onValueChange={(val) =>
-                    void patchSettings({ popupPosition: val as PopupPosition })
-                  }
-                />
-              </div>
-
-              <div className="setting-row stacked">
-                <span className="setting-label">防误弹感应距离</span>
-                <SegmentedControl
-                  className="segmented-cols-3"
-                  size="sm"
-                  items={RSSI_PRESETS}
-                  value={rssiToPreset(settings.rssiThreshold)}
-                  onValueChange={(val) =>
-                    void patchSettings({ rssiThreshold: Number(val) })
-                  }
-                />
-              </div>
-
-              <div className="setting-row stacked">
-                <div className="setting-row">
-                  <span className="setting-label">自动消失时长</span>
-                  <span className="setting-value-tag">
-                    {settings.popupDurationSecs} 秒
+            <div className="panel-scroll">
+              {adapterStatus.status !== "active" && (
+                <div className="alert-banner">
+                  <span>
+                    {adapterStatus.status === "bluetooth-off"
+                      ? "请开启 Windows 蓝牙以监听开盖信号"
+                      : adapterStatus.status === "error"
+                        ? adapterStatus.message
+                        : "未发现可用蓝牙适配器"}
                   </span>
-                </div>
-                <Slider
-                  aria-label="自动消失时长"
-                  min={3}
-                  max={10}
-                  step={1}
-                  value={settings.popupDurationSecs}
-                  onValueChange={(val) =>
-                    void patchSettings({ popupDurationSecs: Math.round(val) })
-                  }
-                />
-              </div>
-
-              {snapshot && !snapshot.isDemo && (
-                <div className="setting-row">
-                  <div className="setting-label-group">
-                    <span className="setting-label">仅响应当前机型</span>
-                    <span className="setting-hint">
-                      屏蔽周围其他型号（{snapshot.modelName}）
-                    </span>
-                  </div>
-                  <Switch
-                    aria-label="仅响应当前机型"
-                    checked={isLockedToCurrent}
-                    onCheckedChange={(checked) =>
-                      void patchSettings({
-                        lockedModelId: checked ? snapshot.modelId : null,
-                      })
-                    }
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    icon={<RefreshCw size={12} />}
+                    aria-label="重试蓝牙监听"
+                    onClick={() => void handleRetryBluetooth()}
                   />
                 </div>
               )}
 
-              <div className="setting-row">
-                <div className="setting-label-group">
-                  <span className="setting-label">桌面 Acrylic 穿透</span>
-                  <span className="setting-hint">
-                    透出 Windows 实时桌面背景
-                  </span>
-                </div>
-                <Switch
-                  aria-label="桌面 Acrylic 穿透"
-                  checked={settings.enableAcrylic}
-                  onCheckedChange={(checked) =>
-                    void patchSettings({ enableAcrylic: checked })
-                  }
-                />
-              </div>
+              {/* Live Device Status Card */}
+              <Glass variant="clear" className="device-card">
+                {snapshot ? (
+                  <>
+                    <div className="device-card-top">
+                      <div className="popup-title-group">
+                        <span
+                          className={`live-dot ${snapshot.isLive ? "" : "stale"}`}
+                        />
+                        <span className="popup-title">{snapshot.modelName}</span>
+                      </div>
+                    </div>
 
-              <div className="setting-row">
-                <div className="setting-label-group">
-                  <span className="setting-label">开机自动启动</span>
-                  <span className="setting-hint">登录后静默驻留托盘</span>
-                </div>
-                <Switch
-                  aria-label="开机自动启动"
-                  checked={settings.launchAtStartup}
-                  onCheckedChange={(checked) =>
-                    void patchSettings({ launchAtStartup: checked })
-                  }
-                />
-              </div>
-            </Glass>
+                    <div className="artwork-stage" style={{ height: 58 }}>
+                      <HeadphoneArtwork
+                        category={snapshot.category}
+                        accentHex={snapshot.accentHex}
+                        compact
+                      />
+                    </div>
 
-            {/* Demo preview chips */}
-            <Glass variant="clear" className="settings-card">
-              <div className="section-heading">液态玻璃弹窗预览</div>
-              <div className="demo-grid">
-                {DEMO_MODELS.map((item) => (
-                  <Button
-                    key={item.key}
-                    variant="glass"
+                    {snapshot.isSingleUnit ? (
+                      <div className="capsules-grid single">
+                        <BatteryCapsule
+                          label="耳机电量"
+                          badge="🎧"
+                          reading={snapshot.left}
+                        />
+                      </div>
+                    ) : (
+                      <div className="capsules-grid">
+                        <BatteryCapsule label="左耳" badge="L" reading={snapshot.left} />
+                        <BatteryCapsule label="右耳" badge="R" reading={snapshot.right} />
+                        <BatteryCapsule label="充电盒" badge="盒" reading={snapshot.case} />
+                      </div>
+                    )}
+
+                    <div className="device-meta-line">
+                      <span>{formatRssiLabel(snapshot.rssi)}</span>
+                      <span>
+                        {snapshot.isLive
+                          ? formatRelativeTime(snapshot.lastSeenMs, nowMs)
+                          : `信号已离开 · ${formatRelativeTime(snapshot.lastSeenMs, nowMs)}`}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    <div className="empty-icon">
+                      <Headphones size={20} />
+                    </div>
+                    <div className="empty-title">等待附近 AirPods / Beats 信号</div>
+                    <div className="empty-subtitle">
+                      打开充电盒盖时将自动弹出电量卡片，日常后台静默运行。
+                    </div>
+                  </div>
+                )}
+              </Glass>
+
+              {/* Settings Card */}
+              <Glass variant="clear" className="settings-card">
+                <div className="section-heading">弹窗与感应设置</div>
+
+                <div className="setting-row stacked">
+                  <span className="setting-label">弹窗位置</span>
+                  <SegmentedControl
+                    className="segmented-cols-2"
                     size="sm"
-                    onClick={() => void triggerDemoPopup(item.key)}
-                  >
-                    {item.label}
-                  </Button>
-                ))}
-              </div>
-            </Glass>
+                    items={POSITION_OPTIONS}
+                    value={settings.popupPosition}
+                    onValueChange={(val) =>
+                      void patchSettings({ popupPosition: val as PopupPosition })
+                    }
+                  />
+                </div>
+
+                <div className="setting-row stacked">
+                  <span className="setting-label">防误弹感应距离</span>
+                  <SegmentedControl
+                    className="segmented-cols-3"
+                    size="sm"
+                    items={RSSI_PRESETS}
+                    value={rssiToPreset(settings.rssiThreshold)}
+                    onValueChange={(val) =>
+                      void patchSettings({ rssiThreshold: Number(val) })
+                    }
+                  />
+                </div>
+
+                <div className="setting-row stacked">
+                  <div className="setting-row">
+                    <span className="setting-label">自动消失时长</span>
+                    <span className="setting-value-tag">
+                      {settings.popupDurationSecs} 秒
+                    </span>
+                  </div>
+                  <Slider
+                    aria-label="自动消失时长"
+                    min={3}
+                    max={10}
+                    step={1}
+                    value={settings.popupDurationSecs}
+                    onValueChange={(val) =>
+                      void patchSettings({ popupDurationSecs: Math.round(val) })
+                    }
+                  />
+                </div>
+
+                {snapshot && (
+                  <div className="setting-row">
+                    <div className="setting-label-group">
+                      <span className="setting-label">仅响应当前机型</span>
+                      <span className="setting-hint">
+                        屏蔽周围其他型号（{snapshot.modelName}）
+                      </span>
+                    </div>
+                    <Switch
+                      aria-label="仅响应当前机型"
+                      checked={isLockedToCurrent}
+                      onCheckedChange={(checked) =>
+                        void patchSettings({
+                          lockedModelId: checked ? snapshot.modelId : null,
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                <div className="setting-row">
+                  <div className="setting-label-group">
+                    <span className="setting-label">开机自动启动</span>
+                    <span className="setting-hint">登录后静默驻留托盘</span>
+                  </div>
+                  <Switch
+                    aria-label="开机自动启动"
+                    checked={settings.launchAtStartup}
+                    onCheckedChange={(checked) =>
+                      void patchSettings({ launchAtStartup: checked })
+                    }
+                  />
+                </div>
+              </Glass>
+            </div>
           </div>
-        </div>
-      </Glass>
+        </Glass>
       </div>
     </div>
   );

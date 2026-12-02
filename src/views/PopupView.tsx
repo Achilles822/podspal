@@ -6,7 +6,6 @@ import {
   EVENTS,
   getSettings,
   getSnapshot,
-  getVibrancyState,
   subscribeEvent,
 } from "../lib/tauri";
 import { DEFAULT_SETTINGS, type PodsSnapshot } from "../types/pods";
@@ -15,7 +14,6 @@ const TICK_MS = 100;
 
 export function PopupView() {
   const [snapshot, setSnapshot] = useState<PodsSnapshot | null>(null);
-  const [acrylicActive, setAcrylicActive] = useState(false);
   const [durationMs, setDurationMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [remainingMs, setRemainingMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [renderKey, setRenderKey] = useState(0);
@@ -40,14 +38,12 @@ export function PopupView() {
     let mounted = true;
 
     async function bootstrap() {
-      const [initialSnap, settings, vibrancy] = await Promise.all([
+      const [initialSnap, settings] = await Promise.all([
         getSnapshot(),
         getSettings(),
-        getVibrancyState(),
       ]);
       if (!mounted) return;
       if (initialSnap) setSnapshot(initialSnap);
-      setAcrylicActive(vibrancy);
       const total = settings.popupDurationSecs * 1000;
       setDurationMs(total);
       setRemainingMs(total);
@@ -65,10 +61,6 @@ export function PopupView() {
       setSnapshot(next);
       const latestSettings = await getSettings();
       resetCountdown(latestSettings.popupDurationSecs * 1000);
-    }).then((fn) => unlisteners.push(fn));
-
-    subscribeEvent<{ acrylicActive: boolean }>(EVENTS.VIBRANCY_CHANGED, (payload) => {
-      setAcrylicActive(payload.acrylicActive);
     }).then((fn) => unlisteners.push(fn));
 
     return () => {
@@ -103,7 +95,6 @@ export function PopupView() {
     <div key={renderKey} className="popup-root">
       <PopupCard
         snapshot={snapshot}
-        acrylicActive={acrylicActive}
         progressRatio={durationMs > 0 ? remainingMs / durationMs : 0}
         onDismiss={handleDismiss}
         onMouseEnter={() => {

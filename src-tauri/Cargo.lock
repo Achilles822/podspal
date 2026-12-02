@@ -2620,7 +2620,6 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-single-instance",
  "tokio",
- "window-vibrancy",
  "windows 0.61.3",
 ]
 

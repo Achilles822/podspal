@@ -23,20 +23,12 @@ body,
   color: var(--lg-foreground);
 }
 
-/* Transparent viewport wrapper: reserves soft-shadow space in pure transparent mode,
-   or collapses to 0 padding with 8px radius to match Win11 DWMWCP_ROUND in Acrylic mode */
+/* Transparent viewport wrapper: reserves soft-shadow space around the rounded glass card */
 .window-viewport {
   width: 100%;
   height: 100%;
-  background: transparent;
-}
-
-.window-viewport.mode-transparent {
   padding: 12px;
-}
-
-.window-viewport.mode-acrylic {
-  padding: 0;
+  background: transparent;
 }
 
 /* Outer frameless card shell */
@@ -44,47 +36,29 @@ body,
   position: relative;
   width: 100%;
   height: 100%;
+  border-radius: 24px;
   overflow: hidden;
   isolation: isolate;
-}
-
-.window-viewport.mode-transparent .window-shell {
-  border-radius: 24px;
+  background: rgba(250, 252, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.72);
   box-shadow:
     0 10px 26px rgba(15, 23, 42, 0.14),
     0 2px 6px rgba(15, 23, 42, 0.08);
 }
 
-[data-theme="dark"] .window-viewport.mode-transparent .window-shell {
+[data-theme="dark"] .window-shell {
+  background: rgba(22, 24, 32, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     0 12px 30px rgba(0, 0, 0, 0.42),
     0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
-.window-viewport.mode-acrylic .window-shell {
-  border-radius: 8px;
-}
-
-.window-shell.shell-acrylic {
-  background: transparent;
-}
-
-/* Transparent Liquid Glass surface when native Acrylic is off (default) */
-.window-shell.shell-transparent {
-  background: rgba(250, 252, 255, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.72);
-}
-
-[data-theme="dark"] .window-shell.shell-transparent {
-  background: rgba(22, 24, 32, 0.76);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-}
-
-.popup-root .window-shell.shell-transparent {
+.popup-root .window-shell {
   background: rgba(250, 252, 255, 0.64);
 }
 
-[data-theme="dark"] .popup-root .window-shell.shell-transparent {
+[data-theme="dark"] .popup-root .window-shell {
   background: rgba(22, 24, 32, 0.7);
 }
 
@@ -481,14 +455,6 @@ body,
 .segmented-cols-3 {
   --lg-tab-width: 94px;
   align-self: flex-start;
-}
-
-.mode-acrylic .segmented-cols-2 {
-  --lg-tab-width: 153px;
-}
-
-.mode-acrylic .segmented-cols-3 {
-  --lg-tab-width: 102px;
 }
 
 .setting-row.stacked .lg-slider {

@@ -35,14 +35,13 @@ mod tests {
             rssi_threshold: -120,
             cooldown_secs: 0,
             locked_model_id: Some(0x2420),
-            enable_acrylic: false,
             launch_at_startup: true,
         }
         .sanitized();
 
         assert_eq!(s.popup_duration_secs, 10);
         assert_eq!(s.rssi_threshold, -85);
-        assert_eq!(s.cooldown_secs, 3);
+        assert_eq!(s.cooldown_secs, 5);
     }
 
     #[test]
@@ -54,9 +53,8 @@ mod tests {
             popup_position: PopupPosition::BottomRight,
             popup_duration_secs: 7,
             rssi_threshold: -55,
-            cooldown_secs: 12,
+            cooldown_secs: 15,
             locked_model_id: Some(0x2420),
-            enable_acrylic: true,
             launch_at_startup: false,
         };
 

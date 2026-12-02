@@ -57,16 +57,10 @@ pub struct PodsSnapshot {
     pub rssi: i16,
     pub last_seen_ms: u64,
     pub is_live: bool,
-    pub is_demo: bool,
 }
 
 impl PodsSnapshot {
-    pub fn from_packet(
-        packet: ParsedApplePacket,
-        rssi: i16,
-        last_seen_ms: u64,
-        is_demo: bool,
-    ) -> Self {
+    pub fn from_packet(packet: ParsedApplePacket, rssi: i16, last_seen_ms: u64) -> Self {
         Self {
             model_id: packet.model_id,
             model_name: packet.model_name,
@@ -81,7 +75,6 @@ impl PodsSnapshot {
             rssi,
             last_seen_ms,
             is_live: true,
-            is_demo,
         }
     }
 
@@ -123,12 +116,10 @@ pub struct AppSettings {
     pub popup_duration_secs: u8,
     /// Minimum RSSI in dBm to accept advertisements (-85..=-40).
     pub rssi_threshold: i16,
-    /// Minimum seconds between consecutive automatic popups (3..=30).
+    /// Minimum seconds between consecutive automatic popups (5..=60).
     pub cooldown_secs: u64,
     /// Optional model ID lock so nearby colleagues' headphones are ignored.
     pub locked_model_id: Option<u16>,
-    /// Enable native Windows DWM Acrylic behind Glisse glass.
-    pub enable_acrylic: bool,
     /// Launch PodsPal automatically on Windows sign-in.
     pub launch_at_startup: bool,
 }
@@ -139,9 +130,8 @@ impl Default for AppSettings {
             popup_position: PopupPosition::BottomCenter,
             popup_duration_secs: 5,
             rssi_threshold: -65,
-            cooldown_secs: 8,
+            cooldown_secs: 15,
             locked_model_id: None,
-            enable_acrylic: false,
             launch_at_startup: false,
         }
     }
@@ -151,7 +141,7 @@ impl AppSettings {
     pub fn sanitized(mut self) -> Self {
         self.popup_duration_secs = self.popup_duration_secs.clamp(3, 10);
         self.rssi_threshold = self.rssi_threshold.clamp(-85, -40);
-        self.cooldown_secs = self.cooldown_secs.clamp(3, 30);
+        self.cooldown_secs = self.cooldown_secs.clamp(5, 60);
         self
     }
 }
