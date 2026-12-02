@@ -141,7 +141,7 @@ impl Default for AppSettings {
             rssi_threshold: -65,
             cooldown_secs: 8,
             locked_model_id: None,
-            enable_acrylic: true,
+            enable_acrylic: false,
             launch_at_startup: false,
         }
     }

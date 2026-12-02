@@ -24,18 +24,25 @@ export function PopupCard({
 }: PopupCardProps) {
   return (
     <div
-      className={`window-shell ${acrylicActive ? "shell-acrylic" : "shell-fallback"}`}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+      className={`window-viewport ${
+        acrylicActive ? "mode-acrylic" : "mode-transparent"
+      }`}
     >
       <div
-        className="ambient-orb"
-        style={{
-          background: `radial-gradient(circle at 28% 24%, ${snapshot.accentHex}88 0%, transparent 56%), radial-gradient(circle at 80% 78%, #34C75944 0%, transparent 52%)`,
-        }}
-      />
+        className={`window-shell ${
+          acrylicActive ? "shell-acrylic" : "shell-transparent"
+        }`}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+      >
+        <div
+          className="ambient-orb"
+          style={{
+            background: `radial-gradient(circle at 28% 24%, ${snapshot.accentHex}88 0%, transparent 56%), radial-gradient(circle at 80% 78%, #34C75944 0%, transparent 52%)`,
+          }}
+        />
 
-      <Glass variant={acrylicActive ? "clear" : "regular"} className="glass-surface">
+        <Glass variant="clear" className="glass-surface">
         <div className="popup-inner">
           <div className="popup-header">
             <div className="popup-title-group">
@@ -90,6 +97,7 @@ export function PopupCard({
           )}
         </div>
       </Glass>
+      </div>
     </div>
   );
 }

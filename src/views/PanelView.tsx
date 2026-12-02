@@ -138,18 +138,25 @@ export function PanelView() {
 
   return (
     <div
-      className={`window-shell ${acrylicActive ? "shell-acrylic" : "shell-fallback"}`}
+      className={`window-viewport ${
+        acrylicActive ? "mode-acrylic" : "mode-transparent"
+      }`}
     >
       <div
-        className="ambient-orb"
-        style={{
-          background: `radial-gradient(circle at 18% 12%, ${
-            snapshot?.accentHex ?? "#5AC8FA"
-          }77 0%, transparent 52%), radial-gradient(circle at 86% 88%, #0A84FF44 0%, transparent 50%)`,
-        }}
-      />
+        className={`window-shell ${
+          acrylicActive ? "shell-acrylic" : "shell-transparent"
+        }`}
+      >
+        <div
+          className="ambient-orb"
+          style={{
+            background: `radial-gradient(circle at 18% 12%, ${
+              snapshot?.accentHex ?? "#5AC8FA"
+            }77 0%, transparent 52%), radial-gradient(circle at 86% 88%, #0A84FF44 0%, transparent 50%)`,
+          }}
+        />
 
-      <Glass variant={acrylicActive ? "clear" : "regular"} className="glass-surface">
+        <Glass variant="clear" className="glass-surface">
         <div className="panel-inner">
           {/* Header */}
           <div className="panel-header">
@@ -296,6 +303,7 @@ export function PanelView() {
               <div className="setting-row stacked">
                 <span className="setting-label">弹窗位置</span>
                 <SegmentedControl
+                  className="segmented-cols-2"
                   size="sm"
                   items={POSITION_OPTIONS}
                   value={settings.popupPosition}
@@ -308,6 +316,7 @@ export function PanelView() {
               <div className="setting-row stacked">
                 <span className="setting-label">防误弹感应距离</span>
                 <SegmentedControl
+                  className="segmented-cols-3"
                   size="sm"
                   items={RSSI_PRESETS}
                   value={rssiToPreset(settings.rssiThreshold)}
@@ -406,6 +415,7 @@ export function PanelView() {
           </div>
         </div>
       </Glass>
+      </div>
     </div>
   );
 }

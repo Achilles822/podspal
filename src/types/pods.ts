@@ -51,6 +51,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   rssiThreshold: -65,
   cooldownSecs: 8,
   lockedModelId: null,
-  enableAcrylic: true,
+  enableAcrylic: false,
   launchAtStartup: false,
 };

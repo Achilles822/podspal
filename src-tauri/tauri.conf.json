@@ -16,8 +16,8 @@
         "label": "popup",
         "title": "PodsPal Popup",
         "url": "index.html?window=popup",
-        "width": 344,
-        "height": 224,
+        "width": 368,
+        "height": 248,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -25,21 +25,21 @@
         "skipTaskbar": true,
         "visible": false,
         "focus": false,
-        "shadow": true
+        "shadow": false
       },
       {
         "label": "panel",
         "title": "PodsPal",
         "url": "index.html?window=panel",
-        "width": 344,
-        "height": 436,
+        "width": 368,
+        "height": 504,
         "resizable": false,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
-        "shadow": true
+        "shadow": false
       }
     ],
     "security": {

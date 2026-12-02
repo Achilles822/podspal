@@ -23,41 +23,61 @@ body,
   color: var(--lg-foreground);
 }
 
-/* Outer frameless window shell */
+/* Transparent viewport wrapper: reserves soft-shadow space in pure transparent mode,
+   or collapses to 0 padding with 8px radius to match Win11 DWMWCP_ROUND in Acrylic mode */
+.window-viewport {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+.window-viewport.mode-transparent {
+  padding: 12px;
+}
+
+.window-viewport.mode-acrylic {
+  padding: 0;
+}
+
+/* Outer frameless card shell */
 .window-shell {
   position: relative;
   width: 100%;
   height: 100%;
-  border-radius: 22px;
   overflow: hidden;
   isolation: isolate;
 }
 
+.window-viewport.mode-transparent .window-shell {
+  border-radius: 24px;
+  box-shadow:
+    0 10px 26px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .window-viewport.mode-transparent .window-shell {
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.42),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.window-viewport.mode-acrylic .window-shell {
+  border-radius: 8px;
+}
+
 .window-shell.shell-acrylic {
-  background: rgba(255, 255, 255, 0.06);
+  background: transparent;
 }
 
-[data-theme="dark"] .window-shell.shell-acrylic {
-  background: rgba(16, 18, 24, 0.14);
+/* Transparent Liquid Glass surface when native Acrylic is off (default) */
+.window-shell.shell-transparent {
+  background: rgba(255, 255, 255, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.58);
 }
 
-/* Self-contained Liquid Glass fallback when Windows Acrylic is unavailable or disabled */
-.window-shell.shell-fallback {
-  background: linear-gradient(
-    145deg,
-    rgba(248, 250, 255, 0.86) 0%,
-    rgba(232, 240, 252, 0.78) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.65);
-}
-
-[data-theme="dark"] .window-shell.shell-fallback {
-  background: linear-gradient(
-    145deg,
-    rgba(28, 32, 42, 0.88) 0%,
-    rgba(16, 18, 26, 0.84) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.14);
+[data-theme="dark"] .window-shell.shell-transparent {
+  background: rgba(22, 24, 32, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 /* Subtle ambient radial glow behind Glisse surfaces for vivid glass refraction */
@@ -66,22 +86,22 @@ body,
   inset: -40px;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.42;
+  opacity: 0.32;
   filter: blur(36px);
   transition: background 420ms ease;
 }
 
 [data-theme="dark"] .ambient-orb {
-  opacity: 0.34;
+  opacity: 0.28;
 }
 
-/* Primary Glisse surface wrapper */
+/* Primary Glisse surface wrapper — inherits exact radius from .window-shell */
 .glass-surface {
   position: relative;
   z-index: 1;
   width: 100%;
   height: 100%;
-  border-radius: 22px;
+  border-radius: inherit;
   display: flex;
   flex-direction: column;
 }
@@ -268,9 +288,9 @@ body,
 
 .popup-progress-track {
   position: absolute;
-  left: 20px;
-  right: 20px;
-  bottom: 5px;
+  left: 26px;
+  right: 26px;
+  bottom: 6px;
   height: 2.5px;
   border-radius: 999px;
   background: rgba(128, 128, 140, 0.16);
@@ -436,8 +456,35 @@ body,
 
 .setting-row.stacked {
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 6px;
+}
+
+.setting-row.stacked > .setting-row {
+  width: 100%;
+}
+
+/* Keep Glisse SegmentedControl at exact N * --lg-tab-width so track, labels, and thumb align 1:1 */
+.segmented-cols-2 {
+  --lg-tab-width: 141px;
+  align-self: flex-start;
+}
+
+.segmented-cols-3 {
+  --lg-tab-width: 94px;
+  align-self: flex-start;
+}
+
+.mode-acrylic .segmented-cols-2 {
+  --lg-tab-width: 153px;
+}
+
+.mode-acrylic .segmented-cols-3 {
+  --lg-tab-width: 102px;
+}
+
+.setting-row.stacked .lg-slider {
+  width: 100%;
 }
 
 .setting-label-group {

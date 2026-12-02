@@ -14,22 +14,24 @@ pub fn configure_glass_window(
 ) -> bool {
     #[cfg(target_os = "windows")]
     {
-        apply_win11_rounded_corners(window);
         if no_activate {
             apply_no_activate_style(window);
         }
         if enable_acrylic {
-            // Subtle neutral tint lets Windows Acrylic blur the live desktop while Glisse drives
-            // refraction, specular rim highlights, and adaptive light/dark tinting.
+            // Native Acrylic requires matching Win11 8px DWM rounding so the OS backdrop aligns
+            // with the frontend container radius.
+            apply_win11_corner_preference(window, true);
             match window_vibrancy::apply_acrylic(window, Some((255, 255, 255, 8))) {
                 Ok(_) => true,
                 Err(_) => {
                     let _ = window_vibrancy::clear_acrylic(window);
+                    apply_win11_corner_preference(window, false);
                     false
                 }
             }
         } else {
             let _ = window_vibrancy::clear_acrylic(window);
+            apply_win11_corner_preference(window, false);
             false
         }
     }
@@ -42,15 +44,19 @@ pub fn configure_glass_window(
 }
 
 #[cfg(target_os = "windows")]
-fn apply_win11_rounded_corners(window: &WebviewWindow) {
+fn apply_win11_corner_preference(window: &WebviewWindow, rounded: bool) {
     use std::ffi::c_void;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
 
     if let Ok(hwnd) = window.hwnd() {
-        let preference = DWMWCP_ROUND;
+        let preference = if rounded {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
         unsafe {
             let _ = DwmSetWindowAttribute(
                 HWND(hwnd.0),
@@ -86,11 +92,11 @@ pub fn position_popup(window: &WebviewWindow, position: PopupPosition) {
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
-        (344.0 * scale) as u32,
-        (224.0 * scale) as u32,
+        (368.0 * scale) as u32,
+        (248.0 * scale) as u32,
     ));
 
-    let margin = (20.0 * scale).round() as i32;
+    let margin = (8.0 * scale).round() as i32;
     let work_x = work.position.x;
     let work_y = work.position.y;
     let work_w = work.size.width as i32;
@@ -117,11 +123,11 @@ pub fn position_panel(window: &WebviewWindow) {
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
-        (344.0 * scale) as u32,
-        (436.0 * scale) as u32,
+        (368.0 * scale) as u32,
+        (504.0 * scale) as u32,
     ));
 
-    let margin = (12.0 * scale).round() as i32;
+    let margin = (4.0 * scale).round() as i32;
     let work_x = work.position.x;
     let work_y = work.position.y;
     let work_w = work.size.width as i32;
