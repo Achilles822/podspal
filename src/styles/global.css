@@ -71,13 +71,21 @@ body,
 
 /* Transparent Liquid Glass surface when native Acrylic is off (default) */
 .window-shell.shell-transparent {
-  background: rgba(255, 255, 255, 0.44);
-  border: 1px solid rgba(255, 255, 255, 0.58);
+  background: rgba(250, 252, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.72);
 }
 
 [data-theme="dark"] .window-shell.shell-transparent {
-  background: rgba(22, 24, 32, 0.56);
+  background: rgba(22, 24, 32, 0.76);
   border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.popup-root .window-shell.shell-transparent {
+  background: rgba(250, 252, 255, 0.64);
+}
+
+[data-theme="dark"] .popup-root .window-shell.shell-transparent {
+  background: rgba(22, 24, 32, 0.7);
 }
 
 /* Subtle ambient radial glow behind Glisse surfaces for vivid glass refraction */

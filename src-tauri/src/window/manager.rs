@@ -142,6 +142,8 @@ pub fn position_panel(window: &WebviewWindow) {
 }
 
 pub fn show_popup_no_activate(app: &AppHandle, position: PopupPosition) {
+    // Keep popup and panel mutually exclusive so two translucent windows never stack.
+    hide_panel(app);
     let Some(window) = app.get_webview_window(POPUP_LABEL) else {
         return;
     };
@@ -180,8 +182,9 @@ pub fn toggle_panel(app: &AppHandle) {
     };
 
     if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
+        hide_panel(app);
     } else {
+        hide_popup(app);
         position_panel(&window);
         let _ = window.show();
         let _ = window.set_focus();
@@ -189,6 +192,7 @@ pub fn toggle_panel(app: &AppHandle) {
 }
 
 pub fn show_panel(app: &AppHandle) {
+    hide_popup(app);
     let Some(window) = app.get_webview_window(PANEL_LABEL) else {
         return;
     };
