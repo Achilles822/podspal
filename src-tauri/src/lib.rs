@@ -16,9 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::ble::control;
-use crate::ble::paired::{
-    load_paired_apple_devices, paired_model_map, DiscoveredDevice, PairedAppleDevice,
-};
+use crate::ble::paired::{load_paired_apple_devices, DiscoveredDevice, PairedAppleDevice};
 use crate::ble::watcher::BleWatcherHandle;
 use crate::models::{AdapterStatus, AppSettings, ParsedApplePacket, PodsSnapshot};
 use crate::settings::{load_settings, save_settings};
@@ -59,17 +57,17 @@ fn process_packet(app: &AppHandle, packet: ParsedApplePacket, rssi: i16) {
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
-    let paired_map = state
+    let paired_list = state
         .paired_devices
         .lock()
-        .map(|list| paired_model_map(&list))
+        .map(|list| list.clone())
         .unwrap_or_default();
 
     let decision = {
         let Ok(mut tracker) = state.tracker.lock() else {
             return;
         };
-        tracker.ingest(packet, rssi, now_ms(), &settings, &paired_map)
+        tracker.ingest(packet, rssi, now_ms(), &settings, &paired_list)
     };
 
     if let Some(decision) = decision {
@@ -113,11 +111,10 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
     }
 
     // If an unpaired headset was previously displayed, clear it immediately.
-    let valid_map = paired_model_map(&latest);
     let pruned = state
         .tracker
         .lock()
-        .map(|mut t| t.prune_unpaired(&valid_map))
+        .map(|mut t| t.prune_unpaired(&latest))
         .unwrap_or(false);
     if pruned {
         update_tray_tooltip(app, None);

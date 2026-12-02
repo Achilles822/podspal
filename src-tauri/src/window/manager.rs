@@ -99,7 +99,7 @@ pub fn position_panel(window: &WebviewWindow) {
     let scale = monitor.scale_factor();
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
         (368.0 * scale) as u32,
-        (484.0 * scale) as u32,
+        (540.0 * scale) as u32,
     ));
 
     let margin = (4.0 * scale).round() as i32;

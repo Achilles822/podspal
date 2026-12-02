@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::apple::APPLE_COMPANY_ID;
@@ -125,13 +123,6 @@ pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
 #[cfg(not(target_os = "windows"))]
 pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
     Vec::new()
-}
-
-pub fn paired_model_map(devices: &[PairedAppleDevice]) -> HashMap<u16, String> {
-    devices
-        .iter()
-        .map(|d| (d.model_id, d.name.clone()))
-        .collect()
 }
 
 #[cfg(test)]

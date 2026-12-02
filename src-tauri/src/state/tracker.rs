@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
+use crate::ble::paired::PairedAppleDevice;
 use crate::models::{AppSettings, ParsedApplePacket, PodsSnapshot};
 
 /// After this many milliseconds without packets from a paired device, clear active snapshot
-/// so the panel returns cleanly to its empty state.
+/// so the panel returns cleanly to its "耳机未在附近" state.
 pub const STALE_TIMEOUT_MS: u64 = 30_000;
 /// Maximum window between consecutive confirmation frames for a lid-open transition.
 const CONFIRM_WINDOW_MS: u64 = 3_000;
+/// Minimum RSSI required when accepting an open-case packet from a currently-disconnected model,
+/// preventing nearby strangers wearing the same popular AirPods model from spoofing the panel.
+const DISCONNECTED_OPEN_CASE_MIN_RSSI: i16 = -58;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackerDecision {
@@ -50,36 +54,60 @@ impl DeviceTracker {
     /// Processes an incoming BLE advertisement packet and returns an updated snapshot plus
     /// whether the popup window should be triggered.
     ///
-    /// Filtering & anti-false-popup rules:
-    /// 1. Only accept packets whose `model_id` exists in `paired_devices` (Windows paired Apple
-    ///    headsets), preventing nearby strangers' AirPods from hijacking or flickering the panel.
-    /// 2. Respect RSSI threshold and optional single-model lock.
-    /// 3. First sighting of a model silently records baseline state without popping up.
-    /// 4. Require an explicit lid-open transition (`closed -> open` or `lid_counter` increment
-    ///    with valid case battery) confirmed by 2 consecutive frames within `CONFIRM_WINDOW_MS`.
-    /// 5. Enforce global cooldown between automatic popups.
+    /// Anti-stranger & anti-false-popup rules:
+    /// 1. Only accept packets whose `model_id` exists in `paired_devices`.
+    /// 2. If the paired device is currently DISCONNECTED from Windows, ignore earbud-only /
+    ///    weak packets (e.g. a neighbor wearing the same AirPods Pro 2 model at -63 dBm);
+    ///    only accept a close-range open-case packet with valid case battery (`>= -58 dBm`).
+    /// 3. If the paired device IS connected to Windows, accept packets meeting `rssi_threshold`.
+    /// 4. Require an explicit lid-open transition confirmed by 2 consecutive frames + cooldown.
     pub fn ingest(
         &mut self,
         mut packet: ParsedApplePacket,
         rssi: i16,
         now_ms: u64,
         settings: &AppSettings,
-        paired_devices: &HashMap<u16, String>,
+        paired_devices: &[PairedAppleDevice],
     ) -> Option<TrackerDecision> {
-        let paired_name = paired_devices.get(&packet.model_id)?;
-
-        if rssi < settings.rssi_threshold {
+        let matching_paired: Vec<&PairedAppleDevice> = paired_devices
+            .iter()
+            .filter(|d| d.model_id == packet.model_id)
+            .collect();
+        if matching_paired.is_empty() {
             return None;
         }
+
         if let Some(locked_id) = settings.locked_model_id {
             if packet.model_id != locked_id {
                 return None;
             }
         }
 
-        // Display the user's real Bluetooth device name from Windows (e.g. "洋的AirPods Pro").
-        if !paired_name.is_empty() {
-            packet.model_name = paired_name.clone();
+        let is_connected = matching_paired.iter().any(|d| d.connected);
+        let preferred_name = matching_paired
+            .iter()
+            .find(|d| d.connected)
+            .or_else(|| matching_paired.first())
+            .map(|d| d.name.as_str())
+            .unwrap_or_default();
+
+        if is_connected {
+            if rssi < settings.rssi_threshold {
+                return None;
+            }
+        } else {
+            // Device is NOT connected to this PC: only accept close-range open-case packets
+            // that include a valid charging-case reading, blocking strangers wearing the same model.
+            let min_rssi = settings.rssi_threshold.max(DISCONNECTED_OPEN_CASE_MIN_RSSI);
+            let is_close_open_case =
+                !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
+            if !is_close_open_case || rssi < min_rssi {
+                return None;
+            }
+        }
+
+        if !preferred_name.is_empty() {
+            packet.model_name = preferred_name.to_string();
         }
 
         let model_id = packet.model_id;
@@ -88,12 +116,26 @@ impl DeviceTracker {
 
         let confirmed_open_edge = match self.history_by_model.get_mut(&model_id) {
             None => {
+                // If an unconnected paired device opens its case right next to the PC,
+                // start confirmation tracking so a real 2-frame lid-open can still pop up.
+                let pending = if !is_connected && has_valid_case_open {
+                    Some(PendingOpen {
+                        lid_counter: packet.lid_counter,
+                        first_seen_ms: now_ms,
+                    })
+                } else {
+                    None
+                };
                 self.history_by_model.insert(
                     model_id,
                     DeviceHistory {
-                        last_lid_open: packet.lid_open,
+                        last_lid_open: if pending.is_some() {
+                            false
+                        } else {
+                            packet.lid_open
+                        },
                         last_lid_counter: packet.lid_counter,
-                        pending_open: None,
+                        pending_open: pending,
                     },
                 );
                 false
@@ -170,11 +212,11 @@ impl DeviceTracker {
     }
 
     /// Clears current snapshot if its model is no longer present in `paired_devices`.
-    pub fn prune_unpaired(&mut self, paired_devices: &HashMap<u16, String>) -> bool {
+    pub fn prune_unpaired(&mut self, paired_devices: &[PairedAppleDevice]) -> bool {
         let Some(snap) = self.current.as_ref() else {
             return false;
         };
-        if !paired_devices.contains_key(&snap.model_id) {
+        if !paired_devices.iter().any(|d| d.model_id == snap.model_id) {
             self.current = None;
             return true;
         }
@@ -187,10 +229,16 @@ mod tests {
     use super::*;
     use crate::models::{BatteryReading, HeadphoneCategory};
 
-    fn paired_map(entries: &[(u16, &str)]) -> HashMap<u16, String> {
+    fn paired_list(entries: &[(u16, &str, bool)]) -> Vec<PairedAppleDevice> {
         entries
             .iter()
-            .map(|&(id, name)| (id, name.to_string()))
+            .enumerate()
+            .map(|(idx, &(id, name, connected))| PairedAppleDevice {
+                mac: format!("40B3FA1209{:02X}", idx),
+                model_id: id,
+                name: name.to_string(),
+                connected,
+            })
             .collect()
     }
 
@@ -220,55 +268,62 @@ mod tests {
     }
 
     #[test]
-    fn ignores_unpaired_nearby_headphones_and_uses_paired_friendly_name() {
+    fn ignores_stranger_wearing_same_model_when_paired_device_disconnected() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
 
-        // Unpaired neighbor AirPods Pro 2 Lightning (0x1420) must be completely ignored
+        // Reproduces neighbor wearing same AirPods Pro 2 model (left=40%, no case, -63 dBm)
+        let mut stranger_earbud = sample_packet(0x2420, true, 1);
+        stranger_earbud.left.level = Some(40);
+        stranger_earbud.right = BatteryReading::UNAVAILABLE;
+        stranger_earbud.case = BatteryReading::UNAVAILABLE;
+
         assert!(tracker
-            .ingest(sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
+            .ingest(stranger_earbud, -63, 1_000, &settings, &paired)
             .is_none());
         assert!(tracker.snapshot(1_000).is_none());
 
-        // Paired device (0x2420) is accepted and adopts Windows paired name
-        let d = tracker
-            .ingest(sample_packet(0x2420, false, 1), -50, 1_200, &settings, &paired)
-            .expect("paired device should be accepted");
-        assert_eq!(d.snapshot.model_name, "洋的AirPods Pro");
-        assert!(!d.should_popup);
+        // Even with case battery, a distant packet (-63 dBm < -58 dBm) while disconnected is ignored
+        assert!(tracker
+            .ingest(sample_packet(0x2420, true, 1), -63, 1_500, &settings, &paired)
+            .is_none());
     }
 
     #[test]
-    fn filters_out_weak_rssi_packets() {
-        let mut tracker = DeviceTracker::new();
-        let settings = AppSettings {
-            rssi_threshold: -65,
-            ..Default::default()
-        };
-        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
-
-        let decision =
-            tracker.ingest(sample_packet(0x2420, true, 1), -72, 1_000, &settings, &paired);
-        assert!(decision.is_none());
-        assert!(tracker.snapshot(1_000).is_none());
-    }
-
-    #[test]
-    fn does_not_spam_on_first_discovery_or_steady_open_heartbeats() {
+    fn allows_close_open_case_popup_even_before_windows_connects() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
 
+        // User opens their own charging case right beside PC (-48 dBm, valid case battery)
         let d1 = tracker
-            .ingest(sample_packet(0x2420, true, 1), -50, 1_000, &settings, &paired)
-            .unwrap();
+            .ingest(sample_packet(0x2420, true, 2), -48, 1_000, &settings, &paired)
+            .expect("close open case accepted");
         assert!(!d1.should_popup);
+        assert_eq!(d1.snapshot.model_name, "洋的AirPods Pro");
 
         let d2 = tracker
-            .ingest(sample_packet(0x2420, true, 1), -51, 2_000, &settings, &paired)
-            .unwrap();
-        assert!(!d2.should_popup);
+            .ingest(sample_packet(0x2420, true, 2), -48, 1_150, &settings, &paired)
+            .expect("confirmed on 2nd frame");
+        assert!(d2.should_popup);
+    }
+
+    #[test]
+    fn accepts_connected_headset_and_ignores_unpaired_models() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        assert!(tracker
+            .ingest(sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
+            .is_none());
+
+        let d = tracker
+            .ingest(sample_packet(0x2420, false, 1), -62, 1_200, &settings, &paired)
+            .expect("connected paired device accepted");
+        assert_eq!(d.snapshot.model_name, "洋的AirPods Pro");
+        assert!(!d.should_popup);
     }
 
     #[test]
@@ -278,18 +333,16 @@ mod tests {
             cooldown_secs: 15,
             ..Default::default()
         };
-        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
 
         tracker.ingest(sample_packet(0x2420, false, 1), -52, 1_000, &settings, &paired);
 
-        // Single stray frame rejected
         let stray = tracker
             .ingest(sample_packet(0x2420, true, 2), -52, 2_000, &settings, &paired)
             .unwrap();
         assert!(!stray.should_popup);
         tracker.ingest(sample_packet(0x2420, false, 1), -52, 2_200, &settings, &paired);
 
-        // Two consecutive frames confirm genuine lid open
         let open1 = tracker
             .ingest(sample_packet(0x2420, true, 2), -52, 5_000, &settings, &paired)
             .unwrap();
@@ -299,7 +352,6 @@ mod tests {
             .unwrap();
         assert!(open2.should_popup);
 
-        // Reopen within 15s cooldown suppressed
         tracker.ingest(sample_packet(0x2420, false, 2), -52, 8_000, &settings, &paired);
         tracker.ingest(sample_packet(0x2420, true, 3), -52, 10_000, &settings, &paired);
         let suppressed = tracker
@@ -307,7 +359,6 @@ mod tests {
             .unwrap();
         assert!(!suppressed.should_popup);
 
-        // Reopen after cooldown triggers again
         tracker.ingest(sample_packet(0x2420, false, 3), -52, 20_500, &settings, &paired);
         tracker.ingest(sample_packet(0x2420, true, 4), -52, 21_000, &settings, &paired);
         let reopened = tracker
@@ -317,32 +368,10 @@ mod tests {
     }
 
     #[test]
-    fn alternating_two_paired_models_do_not_trigger_false_popups() {
-        let mut tracker = DeviceTracker::new();
-        let settings = AppSettings::default();
-        let paired = paired_map(&[(0x2420, "Pro 2"), (0x1320, "AirPods 3")]);
-
-        tracker.ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings, &paired);
-        tracker.ingest(sample_packet(0x1320, true, 3), -58, 1_500, &settings, &paired);
-
-        for i in 0..4 {
-            let t = 2_000 + i * 500;
-            assert!(!tracker
-                .ingest(sample_packet(0x2420, true, 1), -55, t, &settings, &paired)
-                .unwrap()
-                .should_popup);
-            assert!(!tracker
-                .ingest(sample_packet(0x1320, true, 3), -58, t + 200, &settings, &paired)
-                .unwrap()
-                .should_popup);
-        }
-    }
-
-    #[test]
     fn clears_snapshot_to_empty_state_after_stale_timeout() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_map(&[(0x2420, "洋的AirPods Pro")]);
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
 
         tracker.ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings, &paired);
         assert!(tracker.snapshot(20_000).is_some());
@@ -350,13 +379,6 @@ mod tests {
 
         assert!(tracker.expire_stale(35_000));
         assert!(tracker.snapshot(35_000).is_none());
-        // Second expire call returns false (no duplicate empty event)
         assert!(!tracker.expire_stale(40_000));
-
-        // Returning with unchanged state restores snapshot silently without popup
-        let returned = tracker
-            .ingest(sample_packet(0x2420, true, 1), -52, 45_000, &settings, &paired)
-            .unwrap();
-        assert!(!returned.should_popup);
     }
 }

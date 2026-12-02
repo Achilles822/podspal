@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Glass, SegmentedControl, Slider, Spinner, Switch } from "glisse";
 import {
   Bluetooth,
   BluetoothOff,
+  ChevronLeft,
   ExternalLink,
   Headphones,
   Plus,
   RefreshCw,
+  Settings,
   Trash2,
   X,
 } from "lucide-react";
@@ -41,12 +43,7 @@ import {
   type PopupPosition,
 } from "../types/pods";
 
-type PanelTab = "devices" | "settings";
-
-const NAV_TABS = [
-  { value: "devices", label: "设备" },
-  { value: "settings", label: "设置" },
-];
+type PanelRoute = "home" | "devices" | "settings";
 
 const RSSI_PRESETS = [
   { value: "-55", label: "近距离" },
@@ -58,6 +55,10 @@ const POSITION_OPTIONS = [
   { value: "bottom-center", label: "底部居中" },
   { value: "bottom-right", label: "右下角" },
 ];
+
+// Overhead inside .panel-shell: 2px borders + 28px vertical padding + 28px header + 10px gap
+const SHELL_CHROME_HEIGHT = 68;
+const MAX_SHELL_HEIGHT = 516;
 
 function rssiToPreset(rssi: number): string {
   if (rssi >= -60) return "-55";
@@ -72,7 +73,7 @@ function toErrorMessage(err: unknown): string {
 }
 
 export function PanelView() {
-  const [activeTab, setActiveTab] = useState<PanelTab>("devices");
+  const [route, setRoute] = useState<PanelRoute>("home");
   const [snapshot, setSnapshot] = useState<PodsSnapshot | null>(null);
   const [pairedDevices, setPairedDevices] = useState<PairedAppleDevice[]>([]);
   const [adapterStatus, setAdapterStatus] = useState<AdapterStatus>({
@@ -81,7 +82,7 @@ export function PanelView() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Device management interaction states
+  // Device management states
   const [busyMac, setBusyMac] = useState<string | null>(null);
   const [confirmUnpairMac, setConfirmUnpairMac] = useState<string | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
@@ -92,6 +93,38 @@ export function PanelView() {
     text: string;
     isError?: boolean;
   } | null>(null);
+
+  // Smooth Liquid Glass height morphing via ResizeObserver
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const [shellHeight, setShellHeight] = useState<number | null>(null);
+
+  const syncShellHeight = useCallback(() => {
+    const el = measureRef.current;
+    if (!el) return;
+    const measured = Math.ceil(el.scrollHeight);
+    if (measured > 0) {
+      setShellHeight(Math.min(MAX_SHELL_HEIGHT, measured + SHELL_CHROME_HEIGHT));
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    syncShellHeight();
+    const el = measureRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => syncShellHeight());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [
+    syncShellHeight,
+    route,
+    snapshot,
+    pairedDevices.length,
+    pairingOpen,
+    scanning,
+    discovered.length,
+    feedback,
+    adapterStatus.status,
+  ]);
 
   useEffect(() => {
     let mounted = true;
@@ -222,8 +255,16 @@ export function PanelView() {
     }
   }
 
+  function handleGoToPair() {
+    setRoute("devices");
+    void handleStartScan();
+  }
+
   const isLockedToCurrent =
     snapshot !== null && settings.lockedModelId === snapshot.modelId;
+
+  const primaryPaired =
+    pairedDevices.find((d) => d.connected) ?? pairedDevices[0] ?? null;
 
   const statusText =
     adapterStatus.status === "active"
@@ -234,9 +275,23 @@ export function PanelView() {
           ? "未检测到蓝牙"
           : "监听异常";
 
+  const pageTitle =
+    route === "devices" ? "设备管理" : route === "settings" ? "设置" : "PodsPal";
+
   return (
-    <div className="window-viewport">
-      <div className="window-shell">
+    <div
+      className="panel-viewport"
+      onClick={(e) => {
+        // Clicking the transparent area above the morphed card dismisses the panel cleanly
+        if (e.target === e.currentTarget) {
+          void hidePanelWindow();
+        }
+      }}
+    >
+      <div
+        className="window-shell panel-shell"
+        style={shellHeight ? { height: `${shellHeight}px` } : undefined}
+      >
         <div
           className="ambient-orb"
           style={{
@@ -248,386 +303,465 @@ export function PanelView() {
 
         <Glass variant="clear" className="glass-surface">
           <div className="panel-inner">
-            {/* Header */}
+            {/* Compact Header with top-right Device + Settings + Close icons */}
             <div className="panel-header">
               <div className="brand-row">
-                <div className="brand-mark">
-                  <Headphones size={14} strokeWidth={2.4} />
-                </div>
-                <span className="brand-title">PodsPal</span>
-                <span className="status-pill">
-                  {adapterStatus.status === "active" ? (
-                    <Bluetooth size={11} color="#0A84FF" />
-                  ) : (
-                    <BluetoothOff size={11} color="#FF453A" />
-                  )}
-                  {statusText}
-                </span>
+                {route === "home" ? (
+                  <>
+                    <div className="brand-mark">
+                      <Headphones size={14} strokeWidth={2.4} />
+                    </div>
+                    <span className="brand-title">PodsPal</span>
+                    <span className="status-pill">
+                      {adapterStatus.status === "active" ? (
+                        <Bluetooth size={10} color="#0A84FF" />
+                      ) : (
+                        <BluetoothOff size={10} color="#FF453A" />
+                      )}
+                      {statusText}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="glass"
+                      size="sm"
+                      icon={<ChevronLeft size={14} />}
+                      aria-label="返回"
+                      onClick={() => {
+                        setRoute("home");
+                        setConfirmUnpairMac(null);
+                      }}
+                    />
+                    <span className="brand-title">{pageTitle}</span>
+                  </>
+                )}
               </div>
 
-              <Button
-                variant="glass"
-                size="sm"
-                icon={<X size={13} />}
-                aria-label="收起面板"
-                onClick={() => void hidePanelWindow()}
-              />
-            </div>
-
-            {/* Navigation */}
-            <div className="panel-nav">
-              <SegmentedControl
-                className="segmented-nav"
-                size="sm"
-                items={NAV_TABS}
-                value={activeTab}
-                onValueChange={(val) => setActiveTab(val as PanelTab)}
-              />
+              <div className="header-actions">
+                <Button
+                  variant={route === "devices" ? "filled" : "glass"}
+                  size="sm"
+                  icon={<Headphones size={13} />}
+                  aria-label="设备管理"
+                  onClick={() => {
+                    setRoute((prev) => (prev === "devices" ? "home" : "devices"));
+                    setConfirmUnpairMac(null);
+                  }}
+                />
+                <Button
+                  variant={route === "settings" ? "filled" : "glass"}
+                  size="sm"
+                  icon={<Settings size={13} />}
+                  aria-label="设置"
+                  onClick={() => {
+                    setRoute((prev) => (prev === "settings" ? "home" : "settings"));
+                    setConfirmUnpairMac(null);
+                  }}
+                />
+                <Button
+                  variant="glass"
+                  size="sm"
+                  icon={<X size={13} />}
+                  aria-label="收起面板"
+                  onClick={() => void hidePanelWindow()}
+                />
+              </div>
             </div>
 
             <div className="panel-scroll">
-              {adapterStatus.status !== "active" && (
-                <div className="alert-banner">
-                  <span>
-                    {adapterStatus.status === "bluetooth-off"
-                      ? "请开启 Windows 蓝牙以管理耳机与监听开盖"
-                      : adapterStatus.status === "error"
-                        ? adapterStatus.message
-                        : "未发现可用蓝牙适配器"}
-                  </span>
-                  <Button
-                    variant="glass"
-                    size="sm"
-                    icon={<RefreshCw size={12} />}
-                    aria-label="重试蓝牙监听"
-                    onClick={() => void handleRetryBluetooth()}
-                  />
-                </div>
-              )}
+              <div ref={measureRef} className="panel-measure">
+                {adapterStatus.status !== "active" && (
+                  <div className="alert-banner">
+                    <span>
+                      {adapterStatus.status === "bluetooth-off"
+                        ? "请开启 Windows 蓝牙以监听与管理耳机"
+                        : adapterStatus.status === "error"
+                          ? adapterStatus.message
+                          : "未发现可用蓝牙适配器"}
+                    </span>
+                    <Button
+                      variant="glass"
+                      size="sm"
+                      icon={<RefreshCw size={12} />}
+                      aria-label="重试蓝牙监听"
+                      onClick={() => void handleRetryBluetooth()}
+                    />
+                  </div>
+                )}
 
-              {feedback && (
-                <div className={`feedback-banner ${feedback.isError ? "error" : ""}`}>
-                  <span>{feedback.text}</span>
-                  <Button
-                    variant="glass"
-                    size="sm"
-                    icon={<X size={11} />}
-                    aria-label="关闭提示"
-                    onClick={() => setFeedback(null)}
-                  />
-                </div>
-              )}
+                {feedback && (
+                  <div className={`feedback-banner ${feedback.isError ? "error" : ""}`}>
+                    <span>{feedback.text}</span>
+                    <Button
+                      variant="glass"
+                      size="sm"
+                      icon={<X size={11} />}
+                      aria-label="关闭提示"
+                      onClick={() => setFeedback(null)}
+                    />
+                  </div>
+                )}
 
-              {activeTab === "devices" ? (
-                <>
-                  {/* Live Battery Status Card */}
-                  <Glass variant="clear" className="device-card">
-                    {snapshot ? (
-                      <>
-                        <div className="device-card-top">
-                          <div className="popup-title-group">
-                            <span
-                              className={`live-dot ${snapshot.isLive ? "" : "stale"}`}
-                            />
-                            <span className="popup-title">{snapshot.modelName}</span>
+                {/* Route 1: Home */}
+                {route === "home" && (
+                  <div key="home" className="page-stage">
+                    <Glass variant="clear" className="device-card">
+                      {pairedDevices.length === 0 ? (
+                        <div className="empty-state">
+                          <div className="empty-icon">
+                            <Headphones size={21} />
+                          </div>
+                          <div className="empty-title">暂未配对耳机</div>
+                          <div className="empty-subtitle">
+                            配对你的 AirPods 或 Beats 后，开盖即可自动显示液态玻璃电量卡片。
+                          </div>
+                          <div className="empty-actions">
+                            <Button
+                              variant="filled"
+                              size="sm"
+                              icon={<Plus size={13} />}
+                              onClick={handleGoToPair}
+                            >
+                              去配对
+                            </Button>
                           </div>
                         </div>
-
-                        <div className="artwork-stage" style={{ height: 54 }}>
-                          <HeadphoneArtwork
-                            category={snapshot.category}
-                            accentHex={snapshot.accentHex}
-                            compact
-                          />
-                        </div>
-
-                        {snapshot.isSingleUnit ? (
-                          <div className="capsules-grid single">
-                            <BatteryCapsule
-                              label="耳机电量"
-                              badge="🎧"
-                              reading={snapshot.left}
-                            />
-                          </div>
-                        ) : (
-                          <div className="capsules-grid">
-                            <BatteryCapsule
-                              label="左耳"
-                              badge="L"
-                              reading={snapshot.left}
-                            />
-                            <BatteryCapsule
-                              label="右耳"
-                              badge="R"
-                              reading={snapshot.right}
-                            />
-                            <BatteryCapsule
-                              label="充电盒"
-                              badge="盒"
-                              reading={snapshot.case}
-                            />
-                          </div>
-                        )}
-
-                        <div className="device-meta-line">
-                          <span>{formatRssiLabel(snapshot.rssi)}</span>
-                          <span>{formatRelativeTime(snapshot.lastSeenMs, nowMs)}</span>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="compact-empty">
-                        <div className="compact-empty-icon">
-                          <Headphones size={17} />
-                        </div>
-                        <div className="device-row-text">
-                          <span className="device-row-name">
-                            {pairedDevices.length > 0
-                              ? "未检测到活跃电量广播"
-                              : "暂未配对 Apple 耳机"}
-                          </span>
-                          <span className="device-row-sub">
-                            {pairedDevices.length > 0
-                              ? "打开充电盒盖或连接耳机后将自动显示电量"
-                              : "点击下方按钮配对你的 AirPods 或 Beats"}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </Glass>
-
-                  {/* Paired Devices Manager */}
-                  <Glass variant="clear" className="settings-card">
-                    <div className="device-section-header">
-                      <span className="section-heading">我的耳机</span>
-                      <Button
-                        variant="glass"
-                        size="sm"
-                        icon={<Plus size={12} />}
-                        onClick={() => {
-                          if (pairingOpen) {
-                            setPairingOpen(false);
-                          } else {
-                            void handleStartScan();
-                          }
-                        }}
-                      >
-                        {pairingOpen ? "收起" : "配对新耳机"}
-                      </Button>
-                    </div>
-
-                    {pairedDevices.length > 0 ? (
-                      <div className="device-list">
-                        {pairedDevices.map((dev) => {
-                          const isBusy = busyMac === dev.mac;
-                          const isConfirming = confirmUnpairMac === dev.mac;
-                          return (
-                            <div key={dev.mac} className="device-row">
-                              <div className="device-row-info">
-                                <span
-                                  className={`live-dot ${dev.connected ? "" : "stale"}`}
-                                />
-                                <div className="device-row-text">
-                                  <span className="device-row-name">{dev.name}</span>
-                                  <span className="device-row-sub">
-                                    {dev.connected ? "已连接" : "已配对 · 未连接"}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="device-row-actions">
-                                <Button
-                                  variant={dev.connected ? "glass" : "filled"}
-                                  size="sm"
-                                  loading={isBusy}
-                                  disabled={busyMac !== null}
-                                  onClick={() => void handleToggleConnection(dev)}
-                                >
-                                  {dev.connected ? "断开" : "连接"}
-                                </Button>
-
-                                {isConfirming ? (
-                                  <Button
-                                    variant="glass"
-                                    size="sm"
-                                    destructive
-                                    disabled={busyMac !== null}
-                                    onClick={() => void handleUnpair(dev)}
-                                  >
-                                    确认移除
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    variant="glass"
-                                    size="sm"
-                                    icon={<Trash2 size={12} />}
-                                    aria-label={`移除 ${dev.name}`}
-                                    disabled={busyMac !== null}
-                                    onClick={() => void handleUnpair(dev)}
-                                  />
-                                )}
-                              </div>
+                      ) : snapshot ? (
+                        <>
+                          <div className="device-card-top">
+                            <div className="popup-title-group">
+                              <span className="live-dot" />
+                              <span className="popup-title">{snapshot.modelName}</span>
                             </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="pairing-hint">
-                        当前电脑还没有已配对的 AirPods / Beats 设备。
-                      </div>
-                    )}
-                  </Glass>
+                            {primaryPaired && (
+                              <Button
+                                variant="glass"
+                                size="sm"
+                                loading={busyMac === primaryPaired.mac}
+                                onClick={() => void handleToggleConnection(primaryPaired)}
+                              >
+                                {primaryPaired.connected ? "断开" : "连接"}
+                              </Button>
+                            )}
+                          </div>
 
-                  {/* Inline Pairing Scanner */}
-                  {pairingOpen && (
-                    <Glass variant="clear" className="pairing-box">
+                          <div className="artwork-stage" style={{ height: 64 }}>
+                            <HeadphoneArtwork
+                              category={snapshot.category}
+                              accentHex={snapshot.accentHex}
+                              compact
+                            />
+                          </div>
+
+                          {snapshot.isSingleUnit ? (
+                            <div className="capsules-grid single">
+                              <BatteryCapsule
+                                label="耳机电量"
+                                badge="🎧"
+                                reading={snapshot.left}
+                              />
+                            </div>
+                          ) : (
+                            <div className="capsules-grid">
+                              <BatteryCapsule
+                                label="左耳"
+                                badge="L"
+                                reading={snapshot.left}
+                              />
+                              <BatteryCapsule
+                                label="右耳"
+                                badge="R"
+                                reading={snapshot.right}
+                              />
+                              <BatteryCapsule
+                                label="充电盒"
+                                badge="盒"
+                                reading={snapshot.case}
+                              />
+                            </div>
+                          )}
+
+                          <div className="device-meta-line">
+                            <span>{formatRssiLabel(snapshot.rssi)}</span>
+                            <span>{formatRelativeTime(snapshot.lastSeenMs, nowMs)}</span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="empty-state">
+                          <div className="empty-icon">
+                            <Headphones size={20} />
+                          </div>
+                          <div className="empty-title">耳机未在附近</div>
+                          <div className="empty-subtitle">
+                            {primaryPaired
+                              ? `已绑定「${primaryPaired.name}」，靠近电脑并打开充电盒盖即可显示电量。`
+                              : "靠近电脑并打开充电盒盖即可显示电量。"}
+                          </div>
+                          {primaryPaired && (
+                            <div className="empty-actions">
+                              <Button
+                                variant={primaryPaired.connected ? "glass" : "filled"}
+                                size="sm"
+                                loading={busyMac === primaryPaired.mac}
+                                onClick={() => void handleToggleConnection(primaryPaired)}
+                              >
+                                {primaryPaired.connected ? "断开连接" : "尝试连接"}
+                              </Button>
+                              <Button
+                                variant="glass"
+                                size="sm"
+                                onClick={() => setRoute("devices")}
+                              >
+                                管理设备
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </Glass>
+                  </div>
+                )}
+
+                {/* Route 2: Device Management */}
+                {route === "devices" && (
+                  <div key="devices" className="page-stage">
+                    <Glass variant="clear" className="settings-card">
                       <div className="device-section-header">
-                        <span className="section-heading">配对新耳机</span>
+                        <span className="section-heading">已配对耳机</span>
                         <Button
                           variant="glass"
                           size="sm"
-                          icon={<RefreshCw size={12} />}
-                          aria-label="重新扫描"
-                          loading={scanning}
-                          onClick={() => void handleStartScan()}
-                        />
+                          icon={<Plus size={12} />}
+                          onClick={() => {
+                            if (pairingOpen) {
+                              setPairingOpen(false);
+                            } else {
+                              void handleStartScan();
+                            }
+                          }}
+                        >
+                          {pairingOpen ? "收起扫描" : "配对新耳机"}
+                        </Button>
                       </div>
 
-                      <div className="pairing-hint">
-                        打开充电盒盖并长按背面设置按钮，直到状态指示灯呈白色闪烁。
-                      </div>
-
-                      {scanning ? (
-                        <div className="pairing-loading">
-                          <Spinner size="sm" />
-                          <span>正在搜索附近处于配对模式的设备…</span>
-                        </div>
-                      ) : discovered.length > 0 ? (
+                      {pairedDevices.length > 0 ? (
                         <div className="device-list">
-                          {discovered.map((item) => (
-                            <div key={item.id} className="device-row">
-                              <div className="device-row-info">
-                                <span className="device-row-name">{item.name}</span>
-                                {item.isAppleAudio && (
-                                  <span className="apple-tag">Apple</span>
-                                )}
+                          {pairedDevices.map((dev) => {
+                            const isBusy = busyMac === dev.mac;
+                            const isConfirming = confirmUnpairMac === dev.mac;
+                            return (
+                              <div key={dev.mac} className="device-row">
+                                <div className="device-row-info">
+                                  <span
+                                    className={`live-dot ${dev.connected ? "" : "stale"}`}
+                                  />
+                                  <div className="device-row-text">
+                                    <span className="device-row-name">{dev.name}</span>
+                                    <span className="device-row-sub">
+                                      {dev.connected ? "已连接" : "已配对 · 未连接"}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="device-row-actions">
+                                  <Button
+                                    variant={dev.connected ? "glass" : "filled"}
+                                    size="sm"
+                                    loading={isBusy}
+                                    disabled={busyMac !== null}
+                                    onClick={() => void handleToggleConnection(dev)}
+                                  >
+                                    {dev.connected ? "断开" : "连接"}
+                                  </Button>
+
+                                  {isConfirming ? (
+                                    <Button
+                                      variant="glass"
+                                      size="sm"
+                                      destructive
+                                      disabled={busyMac !== null}
+                                      onClick={() => void handleUnpair(dev)}
+                                    >
+                                      确认移除
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      variant="glass"
+                                      size="sm"
+                                      icon={<Trash2 size={12} />}
+                                      aria-label={`移除 ${dev.name}`}
+                                      disabled={busyMac !== null}
+                                      onClick={() => void handleUnpair(dev)}
+                                    />
+                                  )}
+                                </div>
                               </div>
-                              <Button
-                                variant="filled"
-                                size="sm"
-                                loading={pairingId === item.id}
-                                disabled={pairingId !== null}
-                                onClick={() => void handlePair(item)}
-                              >
-                                配对
-                              </Button>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       ) : (
                         <div className="pairing-hint">
-                          暂未发现可配对设备，请确认耳机白灯闪烁后点击右上角重新扫描。
+                          当前电脑还没有已配对的 AirPods 或 Beats 耳机。
+                        </div>
+                      )}
+                    </Glass>
+
+                    {pairingOpen && (
+                      <Glass variant="clear" className="pairing-box">
+                        <div className="device-section-header">
+                          <span className="section-heading">扫描配对模式设备</span>
+                          <Button
+                            variant="glass"
+                            size="sm"
+                            icon={<RefreshCw size={12} />}
+                            aria-label="重新扫描"
+                            loading={scanning}
+                            onClick={() => void handleStartScan()}
+                          />
+                        </div>
+
+                        <div className="pairing-hint">
+                          打开充电盒盖并长按背面设置按钮，直到状态指示灯呈白色闪烁。
+                        </div>
+
+                        {scanning ? (
+                          <div className="pairing-loading">
+                            <Spinner size="sm" />
+                            <span>正在搜索附近可配对设备…</span>
+                          </div>
+                        ) : discovered.length > 0 ? (
+                          <div className="device-list">
+                            {discovered.map((item) => (
+                              <div key={item.id} className="device-row">
+                                <div className="device-row-info">
+                                  <span className="device-row-name">{item.name}</span>
+                                  {item.isAppleAudio && (
+                                    <span className="apple-tag">Apple</span>
+                                  )}
+                                </div>
+                                <Button
+                                  variant="filled"
+                                  size="sm"
+                                  loading={pairingId === item.id}
+                                  disabled={pairingId !== null}
+                                  onClick={() => void handlePair(item)}
+                                >
+                                  配对
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="pairing-hint">
+                            暂未发现可配对设备，确认白灯闪烁后点击右上角重新扫描。
+                          </div>
+                        )}
+
+                        <div className="pairing-footer">
+                          <span className="setting-hint">配对遇到系统验证？</span>
+                          <Button
+                            variant="glass"
+                            size="sm"
+                            icon={<ExternalLink size={12} />}
+                            onClick={() => void openBluetoothSettings()}
+                          >
+                            系统蓝牙设置
+                          </Button>
+                        </div>
+                      </Glass>
+                    )}
+                  </div>
+                )}
+
+                {/* Route 3: Settings */}
+                {route === "settings" && (
+                  <div key="settings" className="page-stage">
+                    <Glass variant="clear" className="settings-card">
+                      <div className="section-heading">弹窗与感应设置</div>
+
+                      <div className="setting-row stacked">
+                        <span className="setting-label">弹窗位置</span>
+                        <SegmentedControl
+                          className="segmented-cols-2"
+                          size="sm"
+                          items={POSITION_OPTIONS}
+                          value={settings.popupPosition}
+                          onValueChange={(val) =>
+                            void patchSettings({ popupPosition: val as PopupPosition })
+                          }
+                        />
+                      </div>
+
+                      <div className="setting-row stacked">
+                        <span className="setting-label">防误弹感应距离</span>
+                        <SegmentedControl
+                          className="segmented-cols-3"
+                          size="sm"
+                          items={RSSI_PRESETS}
+                          value={rssiToPreset(settings.rssiThreshold)}
+                          onValueChange={(val) =>
+                            void patchSettings({ rssiThreshold: Number(val) })
+                          }
+                        />
+                      </div>
+
+                      <div className="setting-row stacked">
+                        <div className="setting-row">
+                          <span className="setting-label">自动消失时长</span>
+                          <span className="setting-value-tag">
+                            {settings.popupDurationSecs} 秒
+                          </span>
+                        </div>
+                        <Slider
+                          aria-label="自动消失时长"
+                          min={3}
+                          max={10}
+                          step={1}
+                          value={settings.popupDurationSecs}
+                          onValueChange={(val) =>
+                            void patchSettings({ popupDurationSecs: Math.round(val) })
+                          }
+                        />
+                      </div>
+
+                      {snapshot && pairedDevices.length > 1 && (
+                        <div className="setting-row">
+                          <div className="setting-label-group">
+                            <span className="setting-label">仅响应当前机型</span>
+                            <span className="setting-hint">
+                              仅关注 {snapshot.modelName}
+                            </span>
+                          </div>
+                          <Switch
+                            aria-label="仅响应当前机型"
+                            checked={isLockedToCurrent}
+                            onCheckedChange={(checked) =>
+                              void patchSettings({
+                                lockedModelId: checked ? snapshot.modelId : null,
+                              })
+                            }
+                          />
                         </div>
                       )}
 
-                      <div className="pairing-footer">
-                        <span className="setting-hint">配对遇到系统验证？</span>
-                        <Button
-                          variant="glass"
-                          size="sm"
-                          icon={<ExternalLink size={12} />}
-                          onClick={() => void openBluetoothSettings()}
-                        >
-                          系统蓝牙设置
-                        </Button>
+                      <div className="setting-row">
+                        <div className="setting-label-group">
+                          <span className="setting-label">开机自动启动</span>
+                          <span className="setting-hint">登录后静默驻留托盘</span>
+                        </div>
+                        <Switch
+                          aria-label="开机自动启动"
+                          checked={settings.launchAtStartup}
+                          onCheckedChange={(checked) =>
+                            void patchSettings({ launchAtStartup: checked })
+                          }
+                        />
                       </div>
                     </Glass>
-                  )}
-                </>
-              ) : (
-                /* Settings Tab */
-                <Glass variant="clear" className="settings-card">
-                  <div className="section-heading">弹窗与感应设置</div>
-
-                  <div className="setting-row stacked">
-                    <span className="setting-label">弹窗位置</span>
-                    <SegmentedControl
-                      className="segmented-cols-2"
-                      size="sm"
-                      items={POSITION_OPTIONS}
-                      value={settings.popupPosition}
-                      onValueChange={(val) =>
-                        void patchSettings({ popupPosition: val as PopupPosition })
-                      }
-                    />
                   </div>
-
-                  <div className="setting-row stacked">
-                    <span className="setting-label">防误弹感应距离</span>
-                    <SegmentedControl
-                      className="segmented-cols-3"
-                      size="sm"
-                      items={RSSI_PRESETS}
-                      value={rssiToPreset(settings.rssiThreshold)}
-                      onValueChange={(val) =>
-                        void patchSettings({ rssiThreshold: Number(val) })
-                      }
-                    />
-                  </div>
-
-                  <div className="setting-row stacked">
-                    <div className="setting-row">
-                      <span className="setting-label">自动消失时长</span>
-                      <span className="setting-value-tag">
-                        {settings.popupDurationSecs} 秒
-                      </span>
-                    </div>
-                    <Slider
-                      aria-label="自动消失时长"
-                      min={3}
-                      max={10}
-                      step={1}
-                      value={settings.popupDurationSecs}
-                      onValueChange={(val) =>
-                        void patchSettings({ popupDurationSecs: Math.round(val) })
-                      }
-                    />
-                  </div>
-
-                  {snapshot && pairedDevices.length > 1 && (
-                    <div className="setting-row">
-                      <div className="setting-label-group">
-                        <span className="setting-label">仅响应当前机型</span>
-                        <span className="setting-hint">
-                          仅关注 {snapshot.modelName}
-                        </span>
-                      </div>
-                      <Switch
-                        aria-label="仅响应当前机型"
-                        checked={isLockedToCurrent}
-                        onCheckedChange={(checked) =>
-                          void patchSettings({
-                            lockedModelId: checked ? snapshot.modelId : null,
-                          })
-                        }
-                      />
-                    </div>
-                  )}
-
-                  <div className="setting-row">
-                    <div className="setting-label-group">
-                      <span className="setting-label">开机自动启动</span>
-                      <span className="setting-hint">登录后静默驻留托盘</span>
-                    </div>
-                    <Switch
-                      aria-label="开机自动启动"
-                      checked={settings.launchAtStartup}
-                      onCheckedChange={(checked) =>
-                        void patchSettings({ launchAtStartup: checked })
-                      }
-                    />
-                  </div>
-                </Glass>
-              )}
+                )}
+              </div>
             </div>
           </div>
         </Glass>
