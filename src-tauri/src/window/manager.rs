@@ -15,7 +15,7 @@ pub fn configure_glass_window(
     #[cfg(target_os = "windows")]
     {
         if no_activate {
-            apply_no_activate_style(window);
+            apply_tool_window_style(window);
         }
         if enable_acrylic {
             // Native Acrylic requires matching Win11 8px DWM rounding so the OS backdrop aligns
@@ -69,17 +69,17 @@ fn apply_win11_corner_preference(window: &WebviewWindow, rounded: bool) {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_no_activate_style(window: &WebviewWindow) {
+fn apply_tool_window_style(window: &WebviewWindow) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
     };
 
     if let Ok(hwnd) = window.hwnd() {
         let win_hwnd = HWND(hwnd.0);
         unsafe {
             let ex_style = GetWindowLongPtrW(win_hwnd, GWL_EXSTYLE);
-            let updated = ex_style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize;
+            let updated = ex_style | WS_EX_TOOLWINDOW.0 as isize;
             let _ = SetWindowLongPtrW(win_hwnd, GWL_EXSTYLE, updated);
         }
     }
@@ -146,26 +146,31 @@ pub fn show_popup_no_activate(app: &AppHandle, position: PopupPosition) {
         return;
     };
     position_popup(&window, position);
-
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                let _ = ShowWindow(HWND(hwnd.0), SW_SHOWNOACTIVATE);
-            }
-            return;
-        }
-    }
-
+    // `popup` has `"focus": false` in tauri.conf.json, so tao shows it via SW_SHOWNOACTIVATE
+    // while keeping its internal WindowFlags::VISIBLE in sync for subsequent hide() calls.
     let _ = window.show();
 }
 
 pub fn hide_popup(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(POPUP_LABEL) {
         let _ = window.hide();
+        #[cfg(target_os = "windows")]
+        force_hide_hwnd(&window);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn force_hide_hwnd(window: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
+
+    if let Ok(hwnd) = window.hwnd() {
+        let win_hwnd = HWND(hwnd.0);
+        unsafe {
+            if IsWindowVisible(win_hwnd).as_bool() {
+                let _ = ShowWindow(win_hwnd, SW_HIDE);
+            }
+        }
     }
 }
 
@@ -195,5 +200,7 @@ pub fn show_panel(app: &AppHandle) {
 pub fn hide_panel(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(PANEL_LABEL) {
         let _ = window.hide();
+        #[cfg(target_os = "windows")]
+        force_hide_hwnd(&window);
     }
 }

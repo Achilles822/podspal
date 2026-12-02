@@ -20,8 +20,17 @@ export function PopupView() {
   const [remainingMs, setRemainingMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [renderKey, setRenderKey] = useState(0);
   const pausedRef = useRef(false);
+  const dismissedRef = useRef(false);
+
+  const handleDismiss = useCallback(() => {
+    if (dismissedRef.current) return;
+    dismissedRef.current = true;
+    void dismissPopup();
+  }, []);
 
   const resetCountdown = useCallback((totalMs: number) => {
+    dismissedRef.current = false;
+    pausedRef.current = false;
     setDurationMs(totalMs);
     setRemainingMs(totalMs);
     setRenderKey((k) => k + 1);
@@ -72,11 +81,11 @@ export function PopupView() {
     if (!snapshot) return;
 
     const timer = window.setInterval(() => {
-      if (pausedRef.current) return;
+      if (pausedRef.current || dismissedRef.current) return;
       setRemainingMs((prev) => {
         const next = prev - TICK_MS;
         if (next <= 0) {
-          void dismissPopup();
+          handleDismiss();
           return 0;
         }
         return next;
@@ -84,7 +93,7 @@ export function PopupView() {
     }, TICK_MS);
 
     return () => window.clearInterval(timer);
-  }, [snapshot, renderKey]);
+  }, [snapshot, renderKey, handleDismiss]);
 
   if (!snapshot) {
     return null;
@@ -96,7 +105,7 @@ export function PopupView() {
         snapshot={snapshot}
         acrylicActive={acrylicActive}
         progressRatio={durationMs > 0 ? remainingMs / durationMs : 0}
-        onDismiss={() => void dismissPopup()}
+        onDismiss={handleDismiss}
         onMouseEnter={() => {
           pausedRef.current = true;
         }}
