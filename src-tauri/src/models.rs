@@ -1,0 +1,166 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeadphoneCategory {
+    AirPods,
+    AirPodsPro,
+    AirPodsMax,
+    BeatsBuds,
+    BeatsOverEar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryReading {
+    /// Battery percentage (0..=100 in 10% increments from BLE), or None when unavailable.
+    pub level: Option<u8>,
+    pub charging: bool,
+}
+
+impl BatteryReading {
+    pub const UNAVAILABLE: Self = Self {
+        level: None,
+        charging: false,
+    };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedApplePacket {
+    pub model_id: u16,
+    pub model_name: String,
+    pub category: HeadphoneCategory,
+    pub is_single_unit: bool,
+    pub left: BatteryReading,
+    pub right: BatteryReading,
+    pub case: BatteryReading,
+    pub lid_open: bool,
+    pub lid_counter: u8,
+    pub color_code: u8,
+    pub accent_hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodsSnapshot {
+    pub model_id: u16,
+    pub model_name: String,
+    pub category: HeadphoneCategory,
+    pub is_single_unit: bool,
+    pub left: BatteryReading,
+    pub right: BatteryReading,
+    pub case: BatteryReading,
+    pub lid_open: bool,
+    pub lid_counter: u8,
+    pub accent_hex: String,
+    pub rssi: i16,
+    pub last_seen_ms: u64,
+    pub is_live: bool,
+    pub is_demo: bool,
+}
+
+impl PodsSnapshot {
+    pub fn from_packet(
+        packet: ParsedApplePacket,
+        rssi: i16,
+        last_seen_ms: u64,
+        is_demo: bool,
+    ) -> Self {
+        Self {
+            model_id: packet.model_id,
+            model_name: packet.model_name,
+            category: packet.category,
+            is_single_unit: packet.is_single_unit,
+            left: packet.left,
+            right: packet.right,
+            case: packet.case,
+            lid_open: packet.lid_open,
+            lid_counter: packet.lid_counter,
+            accent_hex: packet.accent_hex,
+            rssi,
+            last_seen_ms,
+            is_live: true,
+            is_demo,
+        }
+    }
+
+    pub fn tray_summary(&self) -> String {
+        let fmt_lvl = |reading: BatteryReading| -> String {
+            match reading.level {
+                Some(pct) if reading.charging => format!("{pct}%⚡"),
+                Some(pct) => format!("{pct}%"),
+                None => "--".to_string(),
+            }
+        };
+
+        if self.is_single_unit {
+            format!("PodsPal — {} · {}", self.model_name, fmt_lvl(self.left))
+        } else {
+            format!(
+                "PodsPal — {} · L {} R {} C {}",
+                self.model_name,
+                fmt_lvl(self.left),
+                fmt_lvl(self.right),
+                fmt_lvl(self.case)
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PopupPosition {
+    BottomCenter,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub popup_position: PopupPosition,
+    /// Popup auto-dismiss duration in seconds (3..=10).
+    pub popup_duration_secs: u8,
+    /// Minimum RSSI in dBm to accept advertisements (-85..=-40).
+    pub rssi_threshold: i16,
+    /// Minimum seconds between consecutive automatic popups (3..=30).
+    pub cooldown_secs: u64,
+    /// Optional model ID lock so nearby colleagues' headphones are ignored.
+    pub locked_model_id: Option<u16>,
+    /// Enable native Windows DWM Acrylic behind Glisse glass.
+    pub enable_acrylic: bool,
+    /// Launch PodsPal automatically on Windows sign-in.
+    pub launch_at_startup: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            popup_position: PopupPosition::BottomCenter,
+            popup_duration_secs: 5,
+            rssi_threshold: -65,
+            cooldown_secs: 8,
+            locked_model_id: None,
+            enable_acrylic: true,
+            launch_at_startup: false,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.popup_duration_secs = self.popup_duration_secs.clamp(3, 10);
+        self.rssi_threshold = self.rssi_threshold.clamp(-85, -40);
+        self.cooldown_secs = self.cooldown_secs.clamp(3, 30);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum AdapterStatus {
+    Active,
+    BluetoothOff,
+    Unavailable,
+    Error { message: String },
+}

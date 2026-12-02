@@ -1,0 +1,56 @@
+export type HeadphoneCategory =
+  | "air-pods"
+  | "air-pods-pro"
+  | "air-pods-max"
+  | "beats-buds"
+  | "beats-over-ear";
+
+export interface BatteryReading {
+  level: number | null;
+  charging: boolean;
+}
+
+export interface PodsSnapshot {
+  modelId: number;
+  modelName: string;
+  category: HeadphoneCategory;
+  isSingleUnit: boolean;
+  left: BatteryReading;
+  right: BatteryReading;
+  case: BatteryReading;
+  lidOpen: boolean;
+  lidCounter: number;
+  accentHex: string;
+  rssi: number;
+  lastSeenMs: number;
+  isLive: boolean;
+  isDemo: boolean;
+}
+
+export type PopupPosition = "bottom-center" | "bottom-right";
+
+export interface AppSettings {
+  popupPosition: PopupPosition;
+  popupDurationSecs: number;
+  rssiThreshold: number;
+  cooldownSecs: number;
+  lockedModelId: number | null;
+  enableAcrylic: boolean;
+  launchAtStartup: boolean;
+}
+
+export type AdapterStatus =
+  | { status: "active" }
+  | { status: "bluetooth-off" }
+  | { status: "unavailable" }
+  | { status: "error"; message: string };
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  popupPosition: "bottom-center",
+  popupDurationSecs: 5,
+  rssiThreshold: -65,
+  cooldownSecs: 8,
+  lockedModelId: null,
+  enableAcrylic: true,
+  launchAtStartup: false,
+};
