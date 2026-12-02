@@ -5,6 +5,7 @@ import {
   DEFAULT_SETTINGS,
   type AdapterStatus,
   type AppSettings,
+  type DiscoveredDevice,
   type PairedAppleDevice,
   type PodsSnapshot,
 } from "../types/pods";
@@ -58,6 +59,44 @@ export async function hidePanelWindow(): Promise<void> {
 export async function restartBleWatcher(): Promise<AdapterStatus> {
   if (!isTauriRuntime()) return { status: "active" };
   return invoke<AdapterStatus>("restart_ble_watcher");
+}
+
+export async function connectBluetoothDevice(
+  mac: string
+): Promise<PairedAppleDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PairedAppleDevice[]>("connect_bluetooth_device", { mac });
+}
+
+export async function disconnectBluetoothDevice(
+  mac: string
+): Promise<PairedAppleDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PairedAppleDevice[]>("disconnect_bluetooth_device", { mac });
+}
+
+export async function unpairBluetoothDevice(
+  mac: string
+): Promise<PairedAppleDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PairedAppleDevice[]>("unpair_bluetooth_device", { mac });
+}
+
+export async function scanPairableDevices(): Promise<DiscoveredDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<DiscoveredDevice[]>("scan_pairable_devices");
+}
+
+export async function pairBluetoothDevice(
+  deviceId: string
+): Promise<PairedAppleDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PairedAppleDevice[]>("pair_bluetooth_device", { deviceId });
+}
+
+export async function openBluetoothSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_bluetooth_settings");
 }
 
 export async function subscribeEvent<T>(

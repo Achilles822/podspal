@@ -38,8 +38,16 @@ export interface AppSettings {
 }
 
 export interface PairedAppleDevice {
+  mac: string;
   modelId: number;
   name: string;
+  connected: boolean;
+}
+
+export interface DiscoveredDevice {
+  id: string;
+  name: string;
+  isAppleAudio: boolean;
 }
 
 export type AdapterStatus =

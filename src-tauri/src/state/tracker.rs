@@ -168,6 +168,18 @@ impl DeviceTracker {
         }
         false
     }
+
+    /// Clears current snapshot if its model is no longer present in `paired_devices`.
+    pub fn prune_unpaired(&mut self, paired_devices: &HashMap<u16, String>) -> bool {
+        let Some(snap) = self.current.as_ref() else {
+            return false;
+        };
+        if !paired_devices.contains_key(&snap.model_id) {
+            self.current = None;
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
