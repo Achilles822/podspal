@@ -85,7 +85,12 @@ export function PopupCard({
               <div className="capsules-grid">
                 <BatteryCapsule label="左耳" badge="L" reading={snapshot.left} />
                 <BatteryCapsule label="右耳" badge="R" reading={snapshot.right} />
-                <BatteryCapsule label="充电盒" badge="盒" reading={snapshot.case} />
+                <BatteryCapsule
+                  label="充电盒"
+                  badge="盒"
+                  reading={snapshot.case}
+                  cached={Boolean(snapshot.caseCached)}
+                />
               </div>
             )}
 

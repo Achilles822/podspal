@@ -55,6 +55,10 @@ pub struct PodsSnapshot {
     pub left: BatteryReading,
     pub right: BatteryReading,
     pub case: BatteryReading,
+    /// True when `case` displays the last remembered reading from a prior open-lid event
+    /// because both earbuds are currently out of the closed case.
+    #[serde(default)]
+    pub case_cached: bool,
     pub lid_open: bool,
     pub lid_counter: u8,
     pub accent_hex: String,
@@ -79,6 +83,7 @@ impl PodsSnapshot {
             left: packet.left,
             right: packet.right,
             case: packet.case,
+            case_cached: false,
             lid_open: packet.lid_open,
             lid_counter: packet.lid_counter,
             accent_hex: packet.accent_hex,
@@ -89,23 +94,28 @@ impl PodsSnapshot {
     }
 
     pub fn tray_summary(&self) -> String {
-        let fmt_lvl = |reading: BatteryReading| -> String {
+        let fmt_lvl = |reading: BatteryReading, approx: bool| -> String {
+            let prefix = if approx { "~" } else { "" };
             match reading.level {
-                Some(pct) if reading.charging => format!("{pct}%⚡"),
-                Some(pct) => format!("{pct}%"),
+                Some(pct) if reading.charging => format!("{prefix}{pct}%⚡"),
+                Some(pct) => format!("{prefix}{pct}%"),
                 None => "--".to_string(),
             }
         };
 
         if self.is_single_unit {
-            format!("PodsPal — {} · {}", self.model_name, fmt_lvl(self.left))
+            format!(
+                "PodsPal — {} · {}",
+                self.model_name,
+                fmt_lvl(self.left, false)
+            )
         } else {
             format!(
                 "PodsPal — {} · L {} R {} C {}",
                 self.model_name,
-                fmt_lvl(self.left),
-                fmt_lvl(self.right),
-                fmt_lvl(self.case)
+                fmt_lvl(self.left, false),
+                fmt_lvl(self.right, false),
+                fmt_lvl(self.case, self.case_cached)
             )
         }
     }

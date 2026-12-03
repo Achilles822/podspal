@@ -224,6 +224,14 @@ body,
   gap: 8px;
 }
 
+.battery-capsule.cached .battery-value {
+  opacity: 0.72;
+}
+
+.battery-capsule.cached .battery-ring-center {
+  opacity: 0.78;
+}
+
 .battery-ring-wrap {
   position: relative;
   width: 28px;

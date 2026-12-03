@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ble::paired::PairedAppleDevice;
 use crate::models::{AppSettings, BatteryReading, ParsedApplePacket, PodsSnapshot};
+use crate::settings::CachedCaseBattery;
 
 /// After this many milliseconds without packets from a paired device, clear active snapshot
 /// so the panel returns cleanly to its "耳机未在附近" state.
@@ -28,6 +29,8 @@ const CANDIDATE_RETENTION_MS: u64 = 25_000;
 /// rejected as a neighboring stranger's same-model headset (not an RPA rotation).
 const BATTERY_CONTINUITY_WINDOW_MS: u64 = 600_000;
 const MAX_CONTINUITY_BATTERY_DELTA: u8 = 20;
+/// Minimum interval between disk persists of an unchanged case battery level (5 minutes).
+const CASE_PERSIST_REFRESH_MS: u64 = 300_000;
 /// Ambient glow accent used for brand-neutral third-party Bluetooth headphones.
 const GENERIC_ACCENT_HEX: &str = "#5E9EFF";
 
@@ -35,6 +38,8 @@ const GENERIC_ACCENT_HEX: &str = "#5E9EFF";
 pub struct TrackerDecision {
     pub snapshot: PodsSnapshot,
     pub should_popup: bool,
+    /// True when the persisted per-MAC charging-case cache changed and should be saved to disk.
+    pub case_cache_dirty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +174,8 @@ pub struct DeviceTracker {
     current: Option<PodsSnapshot>,
     sessions_by_model: HashMap<u16, ModelSession>,
     known_connected_generic: HashSet<String>,
+    case_cache_by_mac: HashMap<String, CachedCaseBattery>,
+    last_persisted_case: HashMap<String, (u8, u64)>,
     last_popup_ms: Option<u64>,
 }
 
@@ -185,6 +192,7 @@ fn generic_snapshot(device: &PairedAppleDevice, now_ms: u64) -> PodsSnapshot {
         },
         right: BatteryReading::UNAVAILABLE,
         case: BatteryReading::UNAVAILABLE,
+        case_cached: false,
         lid_open: true,
         lid_counter: 0,
         accent_hex: GENERIC_ACCENT_HEX.to_string(),
@@ -197,6 +205,18 @@ fn generic_snapshot(device: &PairedAppleDevice, now_ms: u64) -> PodsSnapshot {
 impl DeviceTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn seed_case_cache(&mut self, cache: HashMap<String, CachedCaseBattery>) {
+        self.last_persisted_case = cache
+            .iter()
+            .map(|(mac, entry)| (mac.clone(), (entry.level, entry.recorded_at_ms)))
+            .collect();
+        self.case_cache_by_mac = cache;
+    }
+
+    pub fn export_case_cache(&self) -> HashMap<String, CachedCaseBattery> {
+        self.case_cache_by_mac.clone()
     }
 
     pub fn snapshot(&self, now_ms: u64) -> Option<PodsSnapshot> {
@@ -262,6 +282,7 @@ impl DeviceTracker {
             return GenericSyncOutcome::Updated(TrackerDecision {
                 snapshot: snap,
                 should_popup: cooldown_passed,
+                case_cache_dirty: false,
             });
         }
 
@@ -284,6 +305,7 @@ impl DeviceTracker {
                         return GenericSyncOutcome::Updated(TrackerDecision {
                             snapshot: curr.clone(),
                             should_popup: false,
+                            case_cache_dirty: false,
                         });
                     }
                     return GenericSyncOutcome::NoChange;
@@ -296,6 +318,7 @@ impl DeviceTracker {
                     return GenericSyncOutcome::Updated(TrackerDecision {
                         snapshot: snap,
                         should_popup: false,
+                        case_cache_dirty: false,
                     });
                 }
                 self.current = None;
@@ -311,6 +334,7 @@ impl DeviceTracker {
                 return GenericSyncOutcome::Updated(TrackerDecision {
                     snapshot: snap,
                     should_popup: false,
+                    case_cache_dirty: false,
                 });
             }
         }
@@ -550,12 +574,53 @@ impl DeviceTracker {
             self.last_popup_ms = Some(now_ms);
         }
 
-        let snapshot = PodsSnapshot::from_packet(packet, preferred_mac, rssi, now_ms);
+        let mut snapshot = PodsSnapshot::from_packet(packet, preferred_mac.clone(), rssi, now_ms);
+        let mut case_cache_dirty = false;
+
+        // Apply last-known case battery cache ONLY after all anti-stranger & lid-open logic
+        // has completed on the raw BLE packet, so cached values never trigger false popups.
+        if !snapshot.is_single_unit {
+            if let Some(mac) = preferred_mac {
+                if let Some(live_case_level) = snapshot.case.level.filter(|&lvl| lvl <= 100) {
+                    let entry = CachedCaseBattery {
+                        level: live_case_level,
+                        recorded_at_ms: now_ms,
+                    };
+                    self.case_cache_by_mac.insert(mac.clone(), entry);
+                    let should_persist = match self.last_persisted_case.get(&mac) {
+                        None => true,
+                        Some(&(prev_lvl, prev_ms)) => {
+                            prev_lvl != live_case_level
+                                || now_ms.saturating_sub(prev_ms) >= CASE_PERSIST_REFRESH_MS
+                        }
+                    };
+                    if should_persist {
+                        self.last_persisted_case
+                            .insert(mac, (live_case_level, now_ms));
+                        case_cache_dirty = true;
+                    }
+                } else if let Some(&cached) = self.case_cache_by_mac.get(&mac) {
+                    if cached.is_valid_at(now_ms) {
+                        snapshot.case = BatteryReading {
+                            level: Some(cached.level),
+                            charging: false,
+                        };
+                        snapshot.case_cached = true;
+                    } else {
+                        self.case_cache_by_mac.remove(&mac);
+                        self.last_persisted_case.remove(&mac);
+                        case_cache_dirty = true;
+                    }
+                }
+            }
+        }
+
         self.current = Some(snapshot.clone());
 
         Some(TrackerDecision {
             snapshot,
             should_popup,
+            case_cache_dirty,
         })
     }
 
@@ -578,10 +643,19 @@ impl DeviceTracker {
         false
     }
 
-    /// Clears current snapshot if its paired device is no longer present in `paired_devices`.
-    pub fn prune_unpaired(&mut self, paired_devices: &[PairedAppleDevice]) -> bool {
+    /// Clears current snapshot and cached case batteries for devices no longer in `paired_devices`.
+    /// Returns `(snapshot_pruned, case_cache_dirty)`.
+    pub fn prune_unpaired(&mut self, paired_devices: &[PairedAppleDevice]) -> (bool, bool) {
+        let paired_macs: HashSet<&str> = paired_devices.iter().map(|d| d.mac.as_str()).collect();
+        let prev_len = self.case_cache_by_mac.len();
+        self.case_cache_by_mac
+            .retain(|mac, _| paired_macs.contains(mac.as_str()));
+        self.last_persisted_case
+            .retain(|mac, _| paired_macs.contains(mac.as_str()));
+        let cache_dirty = self.case_cache_by_mac.len() != prev_len;
+
         let Some(snap) = self.current.as_ref() else {
-            return false;
+            return (false, cache_dirty);
         };
         let still_paired = if snap.model_id == 0 {
             paired_devices
@@ -594,9 +668,9 @@ impl DeviceTracker {
         };
         if !still_paired {
             self.current = None;
-            return true;
+            return (true, cache_dirty);
         }
-        false
+        (false, cache_dirty)
     }
 }
 
@@ -919,5 +993,159 @@ mod tests {
             GenericSyncOutcome::Cleared
         );
         assert!(tracker.snapshot(40_000).is_none());
+    }
+
+    #[test]
+    fn remembers_case_battery_when_earbuds_removed_and_clears_charging_flag() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        // Open lid while case is charging at 60%
+        let mut open_charging = sample_packet(0x2420, true, 1);
+        open_charging.case = BatteryReading {
+            level: Some(60),
+            charging: true,
+        };
+        let live = tracker
+            .ingest(0xAAAA, open_charging, -45, 1_000, &settings, &paired)
+            .expect("live open-lid accepted");
+        assert_eq!(live.snapshot.case.level, Some(60));
+        assert!(live.snapshot.case.charging);
+        assert!(!live.snapshot.case_cached);
+        assert!(live.case_cache_dirty);
+
+        // User removes both buds and closes case: BLE reports case = UNAVAILABLE
+        let mut worn = sample_packet(0x2420, false, 1);
+        worn.case = BatteryReading::UNAVAILABLE;
+        let remembered = tracker
+            .ingest(0xAAAA, worn.clone(), -45, 5_000, &settings, &paired)
+            .expect("worn frame accepted");
+        assert_eq!(remembered.snapshot.case.level, Some(60));
+        assert!(!remembered.snapshot.case.charging);
+        assert!(remembered.snapshot.case_cached);
+        assert!(!remembered.should_popup);
+        assert!(!remembered.case_cache_dirty);
+        assert!(remembered.snapshot.tray_summary().contains("C ~60%"));
+
+        // Cached case battery must NEVER trigger false lid-open popups even if lid_open=true & lid_counter changes
+        let mut worn_fake_open = worn.clone();
+        worn_fake_open.lid_open = true;
+        worn_fake_open.lid_counter = 2;
+        let f1 = tracker
+            .ingest(0xAAAA, worn_fake_open.clone(), -45, 20_000, &settings, &paired)
+            .unwrap();
+        let f2 = tracker
+            .ingest(0xAAAA, worn_fake_open, -45, 20_200, &settings, &paired)
+            .unwrap();
+        assert!(!f1.should_popup);
+        assert!(!f2.should_popup);
+
+        // User re-opens case later at 50% (not charging) -> live value immediately replaces cache
+        let mut reopened = sample_packet(0x2420, true, 3);
+        reopened.case = BatteryReading {
+            level: Some(50),
+            charging: false,
+        };
+        let refreshed = tracker
+            .ingest(0xAAAA, reopened, -45, 40_000, &settings, &paired)
+            .unwrap();
+        assert_eq!(refreshed.snapshot.case.level, Some(50));
+        assert!(!refreshed.snapshot.case_cached);
+        assert!(refreshed.case_cache_dirty);
+        assert!(refreshed.snapshot.tray_summary().contains("C 50%"));
+    }
+
+    #[test]
+    fn expires_case_cache_after_ttl_and_purges_on_unpair_and_blocks_stranger_pollution() {
+        use crate::settings::CASE_CACHE_TTL_MS;
+
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        // Lock onto user's AirPods Pro with 80% case
+        let mut own = sample_packet(0x2420, true, 1);
+        own.case.level = Some(80);
+        tracker
+            .ingest(0xAAAA, own, -45, 1_000, &settings, &paired)
+            .unwrap();
+
+        // Stranger's packet with 10% case is rejected and MUST NOT overwrite user's cached 80%
+        let mut stranger = sample_packet(0x2420, true, 2);
+        stranger.left.level = Some(20);
+        stranger.right.level = Some(20);
+        stranger.case.level = Some(10);
+        assert!(tracker
+            .ingest(0xBBBB, stranger, -52, 2_000, &settings, &paired)
+            .is_none());
+
+        // Worn frame still sees 80% (not stranger's 10%)
+        let mut worn = sample_packet(0x2420, false, 1);
+        worn.case = BatteryReading::UNAVAILABLE;
+        let still_own = tracker
+            .ingest(0xAAAA, worn.clone(), -45, 5_000, &settings, &paired)
+            .unwrap();
+        assert_eq!(still_own.snapshot.case.level, Some(80));
+        assert!(still_own.snapshot.case_cached);
+
+        // Past 24h TTL -> expires back to None (`--`) and marks cache dirty for cleanup
+        let after_ttl = 1_000 + CASE_CACHE_TTL_MS + 10_000;
+        let expired = tracker
+            .ingest(0xAAAA, worn, -45, after_ttl, &settings, &paired)
+            .unwrap();
+        assert_eq!(expired.snapshot.case.level, None);
+        assert!(!expired.snapshot.case_cached);
+        assert!(expired.case_cache_dirty);
+
+        // Re-record 70%, then unpair -> prune_unpaired must purge cache entry
+        let mut own2 = sample_packet(0x2420, true, 2);
+        own2.case.level = Some(70);
+        tracker
+            .ingest(0xAAAA, own2, -45, after_ttl + 1_000, &settings, &paired)
+            .unwrap();
+        assert_eq!(tracker.export_case_cache().len(), 1);
+        let (pruned_snap, cache_dirty) = tracker.prune_unpaired(&[]);
+        assert!(pruned_snap);
+        assert!(cache_dirty);
+        assert!(tracker.export_case_cache().is_empty());
+    }
+
+    #[test]
+    fn never_applies_case_cache_to_disconnected_open_case_gate_or_single_unit() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired_disc = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+
+        // Seed cache for this MAC from a previous session
+        let mut seed = HashMap::new();
+        seed.insert(
+            "40B3FA120900".to_string(),
+            CachedCaseBattery {
+                level: 75,
+                recorded_at_ms: 500,
+            },
+        );
+        tracker.seed_case_cache(seed);
+
+        // While disconnected, an earbud-only packet (case = None) must STILL be rejected!
+        let mut earbud_only = sample_packet(0x2420, true, 1);
+        earbud_only.case = BatteryReading::UNAVAILABLE;
+        assert!(tracker
+            .ingest(0xAAAA, earbud_only, -45, 1_000, &settings, &paired_disc)
+            .is_none());
+
+        // Single-unit AirPods Max must never inherit any case battery cache
+        let paired_max = paired_list(&[(0x1F20, "AirPods Max", true)]);
+        let mut max_pkt = sample_packet(0x1F20, true, 0);
+        max_pkt.is_single_unit = true;
+        max_pkt.category = HeadphoneCategory::AirPodsMax;
+        max_pkt.case = BatteryReading::UNAVAILABLE;
+        tracker.ingest(0xDDDD, max_pkt.clone(), -45, 2_000, &settings, &paired_max);
+        let max_res = tracker
+            .ingest(0xDDDD, max_pkt, -45, 3_500, &settings, &paired_max)
+            .unwrap();
+        assert_eq!(max_res.snapshot.case.level, None);
+        assert!(!max_res.snapshot.case_cached);
     }
 }

@@ -504,6 +504,7 @@ export function PanelView() {
                                 label="充电盒"
                                 badge="盒"
                                 reading={snapshot.case}
+                                cached={Boolean(snapshot.caseCached)}
                               />
                             </div>
                           )}

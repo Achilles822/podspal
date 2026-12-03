@@ -21,6 +21,7 @@ export interface PodsSnapshot {
   left: BatteryReading;
   right: BatteryReading;
   case: BatteryReading;
+  caseCached?: boolean;
   lidOpen: boolean;
   lidCounter: number;
   accentHex: string;

@@ -19,7 +19,7 @@ use crate::ble::control;
 use crate::ble::paired::{load_paired_apple_devices, DiscoveredDevice, PairedAppleDevice};
 use crate::ble::watcher::BleWatcherHandle;
 use crate::models::{AdapterStatus, AppSettings, ParsedApplePacket, PodsSnapshot};
-use crate::settings::{load_settings, save_settings};
+use crate::settings::{load_case_cache, load_settings, save_case_cache, save_settings};
 use crate::state::tracker::{DeviceTracker, GenericSyncOutcome};
 use crate::window::manager::{
     configure_glass_window, hide_panel, hide_popup, position_panel, position_popup, show_panel,
@@ -37,6 +37,7 @@ pub struct AppState {
     pub tracker: Mutex<DeviceTracker>,
     pub settings: Mutex<AppSettings>,
     pub settings_path: PathBuf,
+    pub case_cache_path: PathBuf,
     pub adapter_status: Mutex<AdapterStatus>,
     pub paired_devices: Mutex<Vec<PairedAppleDevice>>,
     pub watcher: Mutex<Option<BleWatcherHandle>>,
@@ -140,12 +141,21 @@ fn process_packet(app: &AppHandle, ble_addr: u64, packet: ParsedApplePacket, rss
         .map(|list| list.clone())
         .unwrap_or_default();
 
-    let decision = {
+    let (decision, cache_snapshot) = {
         let Ok(mut tracker) = state.tracker.lock() else {
             return;
         };
-        tracker.ingest(ble_addr, packet, rssi, now_ms(), &settings, &paired_list)
+        let decision = tracker.ingest(ble_addr, packet, rssi, now_ms(), &settings, &paired_list);
+        let cache_snapshot = decision
+            .as_ref()
+            .filter(|d| d.case_cache_dirty)
+            .map(|_| tracker.export_case_cache());
+        (decision, cache_snapshot)
     };
+
+    if let Some(cache) = cache_snapshot {
+        let _ = save_case_cache(&state.case_cache_path, &cache);
+    }
 
     if let Some(decision) = decision {
         update_tray_tooltip(app, Some(&decision.snapshot));
@@ -205,15 +215,24 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    let (pruned, generic_outcome) = state
+    let (pruned, cache_to_save, generic_outcome) = state
         .tracker
         .lock()
         .map(|mut t| {
-            let pruned = t.prune_unpaired(&latest);
+            let (pruned, cache_dirty) = t.prune_unpaired(&latest);
+            let cache_to_save = if cache_dirty {
+                Some(t.export_case_cache())
+            } else {
+                None
+            };
             let outcome = t.sync_connected_generic(&latest, now_ms(), &settings);
-            (pruned, outcome)
+            (pruned, cache_to_save, outcome)
         })
-        .unwrap_or((false, GenericSyncOutcome::NoChange));
+        .unwrap_or((false, None, GenericSyncOutcome::NoChange));
+
+    if let Some(cache) = cache_to_save {
+        let _ = save_case_cache(&state.case_cache_path, &cache);
+    }
 
     match generic_outcome {
         GenericSyncOutcome::Updated(decision) => {
@@ -605,17 +624,22 @@ pub fn run() {
                 .app_config_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("podspal"));
             let settings_path = config_dir.join("settings.json");
+            let case_cache_path = config_dir.join("case_cache.json");
             let loaded_settings = load_settings(&settings_path);
             let initial_autostart = loaded_settings.launch_at_startup;
             let initial_popup_pos = loaded_settings.popup_position;
             let initial_paired = load_paired_apple_devices();
+            let startup_now = now_ms();
+            let loaded_case_cache = load_case_cache(&case_cache_path, startup_now);
             let mut initial_tracker = DeviceTracker::new();
-            initial_tracker.seed_connected_generic(&initial_paired, now_ms());
+            initial_tracker.seed_case_cache(loaded_case_cache);
+            initial_tracker.seed_connected_generic(&initial_paired, startup_now);
 
             app.manage(AppState {
                 tracker: Mutex::new(initial_tracker),
                 settings: Mutex::new(loaded_settings),
                 settings_path,
+                case_cache_path,
                 adapter_status: Mutex::new(AdapterStatus::Unavailable),
                 paired_devices: Mutex::new(initial_paired),
                 watcher: Mutex::new(None),

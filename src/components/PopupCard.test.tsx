@@ -100,4 +100,17 @@ describe("PopupCard", () => {
     expect(screen.getByText("85%")).toBeInTheDocument();
     expect(screen.getByLabelText("Bluetooth Over-Ear Headphones")).toBeInTheDocument();
   });
+
+  it("marks remembered charging-case battery with accessible cached label", () => {
+    const cachedCaseSnap: PodsSnapshot = {
+      ...sampleAirPodsPro,
+      case: { level: 50, charging: false },
+      caseCached: true,
+    };
+
+    render(<PopupCard snapshot={cachedCaseSnap} />);
+
+    expect(screen.getByLabelText("充电盒 上次记录电量 50%")).toBeInTheDocument();
+    expect(screen.getByText("50%")).toBeInTheDocument();
+  });
 });

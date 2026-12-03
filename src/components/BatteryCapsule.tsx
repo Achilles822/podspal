@@ -12,12 +12,19 @@ interface BatteryCapsuleProps {
   label: string;
   badge: string;
   reading: BatteryReading;
+  cached?: boolean;
 }
 
 const RADIUS = 11;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-export function BatteryCapsule({ label, badge, reading }: BatteryCapsuleProps) {
+export function BatteryCapsule({
+  label,
+  badge,
+  reading,
+  cached = false,
+}: BatteryCapsuleProps) {
+  const isCached = cached && reading.level !== null;
   const tone = getBatteryTone(reading);
   const ringColor = getBatteryRingColor(tone);
   const pct = reading.level ?? 0;
@@ -26,8 +33,9 @@ export function BatteryCapsule({ label, badge, reading }: BatteryCapsuleProps) {
   return (
     <Glass
       variant="clear"
-      className="battery-capsule"
-      aria-label={`${label} 电量 ${formatBatteryLevel(reading.level)}${reading.charging ? " 充电中" : ""}`}
+      className={`battery-capsule ${isCached ? "cached" : ""}`}
+      title={isCached ? "上次开盖时记录的充电盒电量" : undefined}
+      aria-label={`${label} ${isCached ? "上次记录电量" : "电量"} ${formatBatteryLevel(reading.level)}${reading.charging ? " 充电中" : ""}`}
     >
       <div className="battery-ring-wrap">
         <svg className="battery-ring-svg" width="28" height="28" viewBox="0 0 28 28">
@@ -46,6 +54,7 @@ export function BatteryCapsule({ label, badge, reading }: BatteryCapsuleProps) {
               r={RADIUS}
               fill="none"
               stroke={ringColor}
+              strokeOpacity={isCached ? 0.55 : 1}
               strokeWidth="2.8"
               strokeLinecap="round"
               strokeDasharray={CIRCUMFERENCE}
