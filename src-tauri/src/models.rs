@@ -187,3 +187,24 @@ pub enum AdapterStatus {
     Unavailable,
     Error { message: String },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioVolumeState {
+    /// Output volume percentage (0..=100).
+    pub level: u8,
+    /// Whether the active Windows audio output endpoint is muted.
+    pub muted: bool,
+    /// Whether a Windows audio output endpoint is currently available.
+    pub available: bool,
+}
+
+impl Default for AudioVolumeState {
+    fn default() -> Self {
+        Self {
+            level: 50,
+            muted: false,
+            available: false,
+        }
+    }
+}

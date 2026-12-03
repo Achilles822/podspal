@@ -3,8 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_VOLUME,
   type AdapterStatus,
   type AppSettings,
+  type AudioVolumeState,
   type DiscoveredDevice,
   type PairedAppleDevice,
   type PodsSnapshot,
@@ -57,6 +59,16 @@ export async function hidePanelWindow(): Promise<void> {
   await invoke("hide_panel_window");
 }
 
+export async function resizePanelHeight(height: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("resize_panel_height", { height: Math.round(height) });
+}
+
+export async function syncWindowTheme(dark: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("sync_window_theme", { dark });
+}
+
 export async function restartBleWatcher(): Promise<AdapterStatus> {
   if (!isTauriRuntime()) return { status: "active" };
   return invoke<AdapterStatus>("restart_ble_watcher");
@@ -103,6 +115,39 @@ export async function refreshBatteryNow(): Promise<PairedAppleDevice[]> {
 export async function openBluetoothSettings(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_bluetooth_settings");
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return "0.1.0";
+  return invoke<string>("get_app_version");
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await invoke("open_external_url", { url });
+}
+
+export async function getSystemVolume(): Promise<AudioVolumeState> {
+  if (!isTauriRuntime()) return DEFAULT_VOLUME;
+  return invoke<AudioVolumeState>("get_system_volume");
+}
+
+export async function setSystemVolume(level: number): Promise<AudioVolumeState> {
+  const clamped = Math.max(0, Math.min(100, Math.round(level)));
+  if (!isTauriRuntime()) {
+    return { level: clamped, muted: false, available: true };
+  }
+  return invoke<AudioVolumeState>("set_system_volume", { level: clamped });
+}
+
+export async function setSystemMute(muted: boolean): Promise<AudioVolumeState> {
+  if (!isTauriRuntime()) {
+    return { ...DEFAULT_VOLUME, muted };
+  }
+  return invoke<AudioVolumeState>("set_system_mute", { muted });
 }
 
 export async function subscribeEvent<T>(

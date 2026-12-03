@@ -46,6 +46,12 @@ export interface Messages {
   confirmRemove: string;
   removeAria: (name: string) => string;
 
+  // Volume
+  volumeLabel: string;
+  muteVolume: string;
+  unmuteVolume: string;
+  volumeUnavailable: string;
+
   // Home empty states
   noPairedTitle: string;
   noPairedSubtitle: string;
@@ -94,6 +100,8 @@ export interface Messages {
   lockModelHint: (name: string) => string;
   launchAtStartupLabel: string;
   launchAtStartupHint: string;
+  versionLabel: (version: string) => string;
+  openGithubAria: string;
 }
 
 const ZH_CN: Messages = {
@@ -137,6 +145,11 @@ const ZH_CN: Messages = {
   pair: "配对",
   confirmRemove: "确认移除",
   removeAria: (name) => `移除 ${name}`,
+
+  volumeLabel: "音量",
+  muteVolume: "静音",
+  unmuteVolume: "取消静音",
+  volumeUnavailable: "无可用音频输出设备",
 
   noPairedTitle: "暂未配对耳机",
   noPairedSubtitle:
@@ -188,6 +201,8 @@ const ZH_CN: Messages = {
   lockModelHint: (name) => `仅关注 ${name}`,
   launchAtStartupLabel: "开机自动启动",
   launchAtStartupHint: "登录后静默驻留托盘",
+  versionLabel: (version) => `版本 v${version}`,
+  openGithubAria: "在浏览器打开 GitHub 项目主页",
 };
 
 const EN: Messages = {
@@ -232,6 +247,11 @@ const EN: Messages = {
   pair: "Pair",
   confirmRemove: "Confirm",
   removeAria: (name) => `Remove ${name}`,
+
+  volumeLabel: "Volume",
+  muteVolume: "Mute",
+  unmuteVolume: "Unmute",
+  volumeUnavailable: "No audio output",
 
   noPairedTitle: "No Headphones Paired",
   noPairedSubtitle:
@@ -285,6 +305,8 @@ const EN: Messages = {
   lockModelHint: (name) => `Only track ${name}`,
   launchAtStartupLabel: "Launch at Startup",
   launchAtStartupHint: "Start silently in system tray",
+  versionLabel: (version) => `Version v${version}`,
+  openGithubAria: "Open GitHub repository in browser",
 };
 
 export const LANGUAGE_OPTIONS: Array<{ value: AppLanguage; label: string }> = [

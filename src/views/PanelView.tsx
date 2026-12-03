@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Button, Glass, SegmentedControl, Slider, Spinner, Switch } from "glisse";
+import { Button, SegmentedControl, Slider, Spinner, Switch } from "glisse";
 import {
   Bluetooth,
   BluetoothOff,
@@ -10,6 +10,9 @@ import {
   RefreshCw,
   Settings,
   Trash2,
+  Volume1,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 
@@ -23,24 +26,32 @@ import {
   disconnectBluetoothDevice,
   EVENTS,
   getAdapterStatus,
+  getAppVersion,
   getPairedDevices,
   getSettings,
   getSnapshot,
+  getSystemVolume,
   hidePanelWindow,
   openBluetoothSettings,
+  openExternalUrl,
   pairBluetoothDevice,
   refreshBatteryNow,
+  resizePanelHeight,
   restartBleWatcher,
   scanPairableDevices,
+  setSystemMute,
+  setSystemVolume,
   subscribeEvent,
   unpairBluetoothDevice,
   updateSettings,
 } from "../lib/tauri";
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_VOLUME,
   type AdapterStatus,
   type AppLanguage,
   type AppSettings,
+  type AudioVolumeState,
   type DiscoveredDevice,
   type PairedAppleDevice,
   type PodsSnapshot,
@@ -49,9 +60,12 @@ import {
 
 type PanelRoute = "home" | "devices" | "settings";
 
-// Overhead inside .panel-shell: 2px borders + 28px vertical padding + 28px header + 10px gap
-const SHELL_CHROME_HEIGHT = 68;
-const MAX_SHELL_HEIGHT = 516;
+// Vertical padding (14 top + 16 bottom) + gap (10) + 4px safety slack inside .panel-inner
+const PANEL_VERTICAL_PADDING_AND_GAP = 44;
+const MIN_SHELL_HEIGHT = 180;
+const MAX_SHELL_HEIGHT = 580;
+const GITHUB_REPO_URL = "https://github.com/Achilles822/podspal";
+const GITHUB_REPO_DISPLAY = "github.com/Achilles822/podspal";
 
 function rssiToPreset(rssi: number): string {
   if (rssi >= -60) return "-55";
@@ -73,7 +87,13 @@ export function PanelView() {
     status: "active",
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [volume, setVolume] = useState<AudioVolumeState>(DEFAULT_VOLUME);
+  const [appVersion, setAppVersion] = useState("0.1.1");
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const volumeInteractingUntilRef = useRef(0);
+  const pendingVolumeRef = useRef<number | null>(null);
+  const volumeSyncInFlightRef = useRef(false);
 
   // Device management states
   const [busyAction, setBusyAction] = useState<{
@@ -91,26 +111,63 @@ export function PanelView() {
     isError?: boolean;
   } | null>(null);
 
-  // Smooth Liquid Glass height morphing via ResizeObserver
+  // Keep native Acrylic window bounds fitted tightly to full card height with zero scroll clipping
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
-  const [shellHeight, setShellHeight] = useState<number | null>(null);
+  const lastRequestedHeightRef = useRef<number | null>(null);
 
-  const syncShellHeight = useCallback(() => {
+  const syncShellHeight = useCallback((force = false) => {
     const el = measureRef.current;
     if (!el) return;
-    const measured = Math.ceil(el.scrollHeight);
-    if (measured > 0) {
-      setShellHeight(Math.min(MAX_SHELL_HEIGHT, measured + SHELL_CHROME_HEIGHT));
+    const headerHeight = Math.ceil(
+      headerRef.current?.getBoundingClientRect().height ?? 28
+    );
+    const contentHeight = Math.max(
+      Math.ceil(el.scrollHeight),
+      Math.ceil(el.getBoundingClientRect().height)
+    );
+    if (contentHeight <= 0) return;
+
+    let target = headerHeight + contentHeight + PANEL_VERTICAL_PADDING_AND_GAP;
+
+    // Self-correct against any residual scroll overflow inside .panel-scroll
+    const scrollEl = scrollRef.current;
+    if (scrollEl && scrollEl.clientHeight > 0) {
+      const overflow = Math.ceil(scrollEl.scrollHeight - scrollEl.clientHeight);
+      if (overflow > 0) {
+        target = Math.max(target, Math.ceil(window.innerHeight) + overflow + 2);
+      }
+    }
+
+    target = Math.min(MAX_SHELL_HEIGHT, Math.max(MIN_SHELL_HEIGHT, target));
+
+    if (
+      force ||
+      lastRequestedHeightRef.current === null ||
+      Math.abs(lastRequestedHeightRef.current - target) >= 1
+    ) {
+      lastRequestedHeightRef.current = target;
+      void resizePanelHeight(target);
     }
   }, []);
 
   useLayoutEffect(() => {
     syncShellHeight();
+    const rafId = window.requestAnimationFrame(() => syncShellHeight());
     const el = measureRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return () => window.cancelAnimationFrame(rafId);
+    }
     const observer = new ResizeObserver(() => syncShellHeight());
     observer.observe(el);
-    return () => observer.disconnect();
+    if (headerRef.current) {
+      observer.observe(headerRef.current);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [
     syncShellHeight,
     route,
@@ -131,21 +188,41 @@ export function PanelView() {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  const refreshVolume = useCallback(async (force = false) => {
+    if (!force && Date.now() < volumeInteractingUntilRef.current) {
+      return;
+    }
+    try {
+      const next = await getSystemVolume();
+      if (!force && Date.now() < volumeInteractingUntilRef.current) {
+        return;
+      }
+      setVolume(next);
+    } catch {
+      // Ignore transient audio endpoint errors while switching devices
+    }
+  }, []);
+
   useEffect(() => {
     let mounted = true;
 
     async function bootstrap() {
-      const [snap, paired, status, loadedSettings] = await Promise.all([
-        getSnapshot(),
-        getPairedDevices(),
-        getAdapterStatus(),
-        getSettings(),
-      ]);
+      const [snap, paired, status, loadedSettings, loadedVolume, version] =
+        await Promise.all([
+          getSnapshot(),
+          getPairedDevices(),
+          getAdapterStatus(),
+          getSettings(),
+          getSystemVolume(),
+          getAppVersion(),
+        ]);
       if (!mounted) return;
       setSnapshot(snap);
       setPairedDevices(paired);
       setAdapterStatus(status);
       setSettings({ ...DEFAULT_SETTINGS, ...loadedSettings });
+      setVolume(loadedVolume);
+      setAppVersion(version);
     }
 
     bootstrap();
@@ -155,10 +232,12 @@ export function PanelView() {
     subscribeEvent<PodsSnapshot | null>(EVENTS.STATE_UPDATED, (next) => {
       setSnapshot(next);
       setNowMs(Date.now());
+      void refreshVolume();
     }).then((fn) => unlisteners.push(fn));
 
     subscribeEvent<PairedAppleDevice[]>(EVENTS.PAIRED_UPDATED, (list) => {
       setPairedDevices(list);
+      void refreshVolume();
     }).then((fn) => unlisteners.push(fn));
 
     subscribeEvent<AdapterStatus>(EVENTS.ADAPTER_STATUS, (next) => {
@@ -169,20 +248,86 @@ export function PanelView() {
       setSettings({ ...DEFAULT_SETTINGS, ...next });
     }).then((fn) => unlisteners.push(fn));
 
+    const handleWindowFocus = () => {
+      void refreshVolume(true);
+      syncShellHeight(true);
+    };
+    const handleWindowResize = () => {
+      syncShellHeight();
+    };
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("resize", handleWindowResize);
+
     const clock = window.setInterval(() => setNowMs(Date.now()), 5000);
 
     return () => {
       mounted = false;
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("resize", handleWindowResize);
       window.clearInterval(clock);
       unlisteners.forEach((fn) => fn());
     };
-  }, []);
+  }, [refreshVolume, syncShellHeight]);
+
+  useEffect(() => {
+    if (route !== "home") return;
+    const poll = window.setInterval(() => {
+      void refreshVolume();
+    }, 2000);
+    return () => window.clearInterval(poll);
+  }, [route, refreshVolume]);
 
   useEffect(() => {
     if (!feedback) return;
     const timer = window.setTimeout(() => setFeedback(null), 4000);
     return () => window.clearTimeout(timer);
   }, [feedback]);
+
+  async function flushVolumeQueue() {
+    if (volumeSyncInFlightRef.current) return;
+    volumeSyncInFlightRef.current = true;
+    try {
+      while (pendingVolumeRef.current !== null) {
+        const target = pendingVolumeRef.current;
+        pendingVolumeRef.current = null;
+        try {
+          const updated = await setSystemVolume(target);
+          if (pendingVolumeRef.current === null) {
+            setVolume(updated);
+          }
+        } catch {
+          // Keep responsive slider state if endpoint is momentarily busy
+        }
+      }
+    } finally {
+      volumeSyncInFlightRef.current = false;
+    }
+  }
+
+  function handleVolumeChange(nextVal: number) {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
+    volumeInteractingUntilRef.current = Date.now() + 800;
+    setVolume((prev) => ({
+      ...prev,
+      level: clamped,
+      muted: clamped > 0 ? false : prev.muted,
+    }));
+    pendingVolumeRef.current = clamped;
+    void flushVolumeQueue();
+  }
+
+  async function handleToggleMute() {
+    if (!volume.available) return;
+    const nextMuted = !volume.muted;
+    volumeInteractingUntilRef.current = Date.now() + 800;
+    setVolume((prev) => ({ ...prev, muted: nextMuted }));
+    try {
+      const updated = await setSystemMute(nextMuted);
+      setVolume(updated);
+    } catch {
+      void refreshVolume(true);
+    }
+  }
 
   async function patchSettings(partial: Partial<AppSettings>) {
     const optimistic: AppSettings = { ...settings, ...partial };
@@ -204,8 +349,15 @@ export function PanelView() {
     if (refreshingBattery) return;
     setRefreshingBattery(true);
     try {
-      const updated = await refreshBatteryNow();
+      const [updated, latestSnap] = await Promise.all([
+        refreshBatteryNow(),
+        getSnapshot(),
+      ]);
       setPairedDevices(updated);
+      if (latestSnap) {
+        setSnapshot(latestSnap);
+        setNowMs(Date.now());
+      }
     } finally {
       window.setTimeout(() => setRefreshingBattery(false), 1200);
     }
@@ -286,7 +438,14 @@ export function PanelView() {
       setPairedDevices(updated);
       setPairingOpen(false);
       setDiscovered([]);
+      setRoute("home");
       setFeedback({ text: t.feedbackPaired(item.name) });
+      const latestSnap = await getSnapshot();
+      if (latestSnap) {
+        setSnapshot(latestSnap);
+        setNowMs(Date.now());
+      }
+      void refreshVolume(true);
     } catch (err) {
       setFeedback({ text: toErrorMessage(err, t.genericError), isError: true });
     } finally {
@@ -349,20 +508,8 @@ export function PanelView() {
   ];
 
   return (
-    <div
-      className="panel-viewport"
-      onMouseDown={(e) => {
-        // Clicking the transparent area above the morphed card dismisses the panel cleanly
-        // without accidentally triggering when card height morphs between mousedown & mouseup.
-        if (e.target === e.currentTarget) {
-          void hidePanelWindow();
-        }
-      }}
-    >
-      <div
-        className="window-shell panel-shell"
-        style={shellHeight ? { height: `${shellHeight}px` } : undefined}
-      >
+    <div className="panel-viewport">
+      <div className="window-shell panel-shell">
         <div
           className="ambient-orb"
           style={{
@@ -372,10 +519,10 @@ export function PanelView() {
           }}
         />
 
-        <Glass variant="clear" className="glass-surface">
+        <div className="glass-surface">
           <div className="panel-inner">
             {/* Compact Header with top-right Device + Settings + Close icons */}
-            <div className="panel-header">
+            <div ref={headerRef} className="panel-header">
               <div className="brand-row">
                 {route === "home" ? (
                   <>
@@ -440,7 +587,7 @@ export function PanelView() {
               </div>
             </div>
 
-            <div className="panel-scroll">
+            <div ref={scrollRef} className="panel-scroll">
               <div ref={measureRef} className="panel-measure">
                 {adapterStatus.status !== "active" && (
                   <div className="alert-banner">
@@ -477,7 +624,7 @@ export function PanelView() {
                 {/* Route 1: Home */}
                 {route === "home" && (
                   <div key="home" className="page-stage">
-                    <Glass variant="clear" className="device-card">
+                    <div className="device-card">
                       {pairedDevices.length === 0 ? (
                         <div className="empty-state">
                           <div className="empty-icon">
@@ -670,14 +817,56 @@ export function PanelView() {
                           )}
                         </div>
                       )}
-                    </Glass>
+                    </div>
+
+                    <div className="volume-card">
+                      <div className="volume-row">
+                        <Button
+                          variant="glass"
+                          size="sm"
+                          disabled={!volume.available}
+                          icon={
+                            !volume.available || volume.muted || volume.level === 0 ? (
+                              <VolumeX size={14} />
+                            ) : volume.level < 50 ? (
+                              <Volume1 size={14} />
+                            ) : (
+                              <Volume2 size={14} />
+                            )
+                          }
+                          aria-label={volume.muted ? t.unmuteVolume : t.muteVolume}
+                          title={volume.muted ? t.unmuteVolume : t.muteVolume}
+                          onClick={() => void handleToggleMute()}
+                        />
+                        <div className="volume-slider-wrap">
+                          <Slider
+                            aria-label={t.volumeLabel}
+                            min={0}
+                            max={100}
+                            step={1}
+                            disabled={!volume.available}
+                            value={volume.muted ? 0 : volume.level}
+                            onPointerDown={() => {
+                              volumeInteractingUntilRef.current = Date.now() + 1200;
+                            }}
+                            onValueChange={handleVolumeChange}
+                          />
+                        </div>
+                        <span
+                          className="volume-value"
+                          title={!volume.available ? t.volumeUnavailable : undefined}
+                        >
+                          {volume.available ? `${volume.muted ? 0 : volume.level}%` : "--"}
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 )}
 
                 {/* Route 2: Device Management */}
                 {route === "devices" && (
                   <div key="devices" className="page-stage">
-                    <Glass variant="clear" className="settings-card">
+                    <div className="settings-card">
                       <div className="device-section-header">
                         <span className="section-heading">{t.pairedHeadphones}</span>
                         <Button
@@ -764,10 +953,10 @@ export function PanelView() {
                       ) : (
                         <div className="pairing-hint">{t.noPairedDevicesHint}</div>
                       )}
-                    </Glass>
+                    </div>
 
                     {pairingOpen && (
-                      <Glass variant="clear" className="pairing-box">
+                      <div className="pairing-box">
                         <div className="device-section-header">
                           <span className="section-heading">{t.scanPairingTitle}</span>
                           <Button
@@ -824,7 +1013,7 @@ export function PanelView() {
                             {t.systemBluetoothSettings}
                           </Button>
                         </div>
-                      </Glass>
+                      </div>
                     )}
                   </div>
                 )}
@@ -832,21 +1021,8 @@ export function PanelView() {
                 {/* Route 3: Settings */}
                 {route === "settings" && (
                   <div key="settings" className="page-stage">
-                    <Glass variant="clear" className="settings-card">
+                    <div className="settings-card">
                       <div className="section-heading">{t.settingsSectionHeading}</div>
-
-                      <div className="setting-row stacked">
-                        <span className="setting-label">{t.languageLabel}</span>
-                        <SegmentedControl
-                          className="segmented-cols-2"
-                          size="sm"
-                          items={LANGUAGE_OPTIONS}
-                          value={lang}
-                          onValueChange={(val) =>
-                            void patchSettings({ language: val as AppLanguage })
-                          }
-                        />
-                      </div>
 
                       <div className="setting-row stacked">
                         <span className="setting-label">{t.popupPositionLabel}</span>
@@ -928,13 +1104,45 @@ export function PanelView() {
                           }
                         />
                       </div>
-                    </Glass>
+
+                      <div className="setting-row stacked">
+                        <span className="setting-label">{t.languageLabel}</span>
+                        <SegmentedControl
+                          className="segmented-cols-2"
+                          size="sm"
+                          items={LANGUAGE_OPTIONS}
+                          value={lang}
+                          onValueChange={(val) =>
+                            void patchSettings({ language: val as AppLanguage })
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="about-card">
+                      <div className="about-meta">
+                        <span className="about-version">
+                          PodsPal · {t.versionLabel(appVersion)}
+                        </span>
+                        <span className="about-repo">{GITHUB_REPO_DISPLAY}</span>
+                      </div>
+                      <Button
+                        variant="glass"
+                        size="sm"
+                        icon={<ExternalLink size={12} />}
+                        aria-label={t.openGithubAria}
+                        title={GITHUB_REPO_URL}
+                        onClick={() => void openExternalUrl(GITHUB_REPO_URL)}
+                      >
+                        GitHub
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>
             </div>
           </div>
-        </Glass>
+        </div>
       </div>
     </div>
   );

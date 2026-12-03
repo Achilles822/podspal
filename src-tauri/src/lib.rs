@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod ble;
 pub mod models;
 pub mod protocol;
@@ -18,12 +19,15 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::ble::control;
 use crate::ble::paired::{load_paired_apple_devices, DiscoveredDevice, PairedAppleDevice};
 use crate::ble::watcher::BleWatcherHandle;
-use crate::models::{AdapterStatus, AppLanguage, AppSettings, ParsedApplePacket, PodsSnapshot};
+use crate::models::{
+    AdapterStatus, AppLanguage, AppSettings, AudioVolumeState, ParsedApplePacket, PodsSnapshot,
+};
 use crate::settings::{load_case_cache, load_settings, save_case_cache, save_settings};
 use crate::state::tracker::{DeviceTracker, GenericSyncOutcome};
 use crate::window::manager::{
-    configure_glass_window, hide_panel, hide_popup, position_panel, position_popup, show_panel,
-    show_popup_no_activate, toggle_panel, PANEL_LABEL, POPUP_LABEL,
+    configure_glass_window, hide_panel, hide_popup, position_panel, position_popup,
+    resize_panel_anchored, show_panel, show_popup_no_activate, sync_windows_theme, toggle_panel,
+    PANEL_LABEL, POPUP_LABEL,
 };
 
 const TRAY_ID: &str = "main-tray";
@@ -540,6 +544,16 @@ fn hide_panel_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn resize_panel_height(app: AppHandle, height: f64) {
+    resize_panel_anchored(&app, height);
+}
+
+#[tauri::command]
+fn sync_window_theme(app: AppHandle, dark: bool) {
+    sync_windows_theme(&app, dark);
+}
+
+#[tauri::command]
 async fn restart_ble_watcher(app: AppHandle) -> AdapterStatus {
     let app_for_refresh = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -712,11 +726,11 @@ async fn pair_bluetooth_device(
     }
 
     // Trigger an immediate Active BLE burst scan so we catch battery beacons right away.
-    trigger_active_battery_sync(&app, 8);
+    trigger_active_battery_sync(&app, 10);
 
     let mut latest = Vec::new();
     let mut newly_paired_mac: Option<String> = None;
-    for _ in 0..6 {
+    for attempt in 0..8 {
         tokio::time::sleep(Duration::from_millis(450)).await;
         let app_clone = app.clone();
         latest =
@@ -725,7 +739,11 @@ async fn pair_bluetooth_device(
                 .map_err(|e| format!("刷新已配对列表失败: {e}"))?;
         if let Some(dev) = latest.iter().find(|d| !prev_macs.contains(&d.mac)) {
             newly_paired_mac = Some(dev.mac.clone());
-            break;
+            // Wait up to 2 extra ticks if Windows is still resolving PnP VID/PID for Apple devices
+            // so `is_apple` and `model_id` populate and hydrate battery immediately.
+            if dev.is_apple || attempt >= 3 {
+                break;
+            }
         }
     }
 
@@ -739,18 +757,28 @@ async fn pair_bluetooth_device(
             let _ =
                 tauri::async_runtime::spawn_blocking(move || control::connect_device(&mac_for_conn))
                     .await;
-            tokio::time::sleep(Duration::from_millis(650)).await;
-            let app_clone = app.clone();
-            if let Ok(refreshed) = tauri::async_runtime::spawn_blocking(move || {
-                refresh_paired_devices(&app_clone, true)
-            })
-            .await
-            {
-                latest = refreshed;
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                let app_clone = app.clone();
+                if let Ok(refreshed) = tauri::async_runtime::spawn_blocking(move || {
+                    refresh_paired_devices(&app_clone, true)
+                })
+                .await
+                {
+                    latest = refreshed;
+                    if latest
+                        .iter()
+                        .any(|d| d.mac.eq_ignore_ascii_case(&mac) && d.connected && d.is_apple)
+                    {
+                        break;
+                    }
+                }
             }
         }
     }
 
+    // Re-arm fast-sync after connection & registry VID/PID settle so the very next BLE frame locks.
+    trigger_active_battery_sync(&app, 8);
     suppress_panel_blur(&app, 1_500);
     refocus_panel_if_visible(&app);
     Ok(latest)
@@ -758,7 +786,19 @@ async fn pair_bluetooth_device(
 
 #[tauri::command]
 async fn refresh_battery_now(app: AppHandle) -> Vec<PairedAppleDevice> {
-    trigger_active_battery_sync(&app, 6);
+    // If passive BLE watcher dropped during Classic BT inquiry/pairing, restart it transparently.
+    let need_restart = {
+        let state = app.state::<AppState>();
+        state
+            .adapter_status
+            .lock()
+            .map(|s| !matches!(*s, AdapterStatus::Active))
+            .unwrap_or(true)
+    };
+    if need_restart {
+        let _ = start_or_restart_ble(&app);
+    }
+    trigger_active_battery_sync(&app, 8);
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
         .await
@@ -768,6 +808,55 @@ async fn refresh_battery_now(app: AppHandle) -> Vec<PairedAppleDevice> {
 #[tauri::command]
 fn open_bluetooth_settings() -> Result<(), String> {
     control::open_system_bluetooth_settings()
+}
+
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("仅支持打开 https:// 链接".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        Err("仅支持 Windows 平台".into())
+    }
+}
+
+#[tauri::command]
+async fn get_system_volume() -> AudioVolumeState {
+    tauri::async_runtime::spawn_blocking(audio::get_system_volume)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn set_system_volume(level: u8) -> Result<AudioVolumeState, String> {
+    tauri::async_runtime::spawn_blocking(move || audio::set_system_volume(level))
+        .await
+        .map_err(|e| format!("音量调节任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn set_system_mute(muted: bool) -> Result<AudioVolumeState, String> {
+    tauri::async_runtime::spawn_blocking(move || audio::set_system_mute(muted))
+        .await
+        .map_err(|e| format!("静音切换任务异常: {e}"))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -928,6 +1017,8 @@ pub fn run() {
             update_settings,
             dismiss_popup,
             hide_panel_window,
+            resize_panel_height,
+            sync_window_theme,
             restart_ble_watcher,
             connect_bluetooth_device,
             disconnect_bluetooth_device,
@@ -936,6 +1027,11 @@ pub fn run() {
             pair_bluetooth_device,
             refresh_battery_now,
             open_bluetooth_settings,
+            get_app_version,
+            open_external_url,
+            get_system_volume,
+            set_system_volume,
+            set_system_mute,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PodsPal");

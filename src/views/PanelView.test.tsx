@@ -5,6 +5,21 @@ import { PanelView } from "./PanelView";
 
 const mockGetPaired = vi.fn();
 const mockUpdateSettings = vi.fn(async (s) => s);
+const mockGetVolume = vi.fn(async () => ({
+  level: 64,
+  muted: false,
+  available: true,
+}));
+const mockSetVolume = vi.fn(async (level: number) => ({
+  level,
+  muted: false,
+  available: true,
+}));
+const mockSetMute = vi.fn(async (muted: boolean) => ({
+  level: 64,
+  muted,
+  available: true,
+}));
 const mockConnect = vi.fn(async () => [
   {
     mac: "40B3FA12093A",
@@ -71,7 +86,14 @@ vi.mock("../lib/tauri", () => ({
   pairBluetoothDevice: () => mockPair(),
   refreshBatteryNow: vi.fn().mockResolvedValue([]),
   openBluetoothSettings: vi.fn().mockResolvedValue(undefined),
+  getAppVersion: vi.fn().mockResolvedValue("0.1.1"),
+  openExternalUrl: vi.fn().mockResolvedValue(undefined),
+  getSystemVolume: () => mockGetVolume(),
+  setSystemVolume: (level: number) => mockSetVolume(level),
+  setSystemMute: (muted: boolean) => mockSetMute(muted),
   hidePanelWindow: vi.fn().mockResolvedValue(undefined),
+  resizePanelHeight: vi.fn().mockResolvedValue(undefined),
+  syncWindowTheme: vi.fn().mockResolvedValue(undefined),
   restartBleWatcher: vi.fn().mockResolvedValue({ status: "active" }),
   subscribeEvent: vi.fn().mockResolvedValue(() => {}),
 }));
@@ -93,6 +115,10 @@ describe("PanelView", () => {
     fireEvent.click(screen.getByRole("button", { name: "配对" }));
     await waitFor(() => {
       expect(mockPair).toHaveBeenCalledTimes(1);
+      // Automatically navigates back to Home page after pairing succeeds
+      expect(screen.getByRole("slider", { name: "音量" })).toBeInTheDocument();
+      expect(screen.getByText("AirPods 4")).toBeInTheDocument();
+      expect(screen.getByText("蓝牙已连接")).toBeInTheDocument();
     });
   });
 
@@ -140,6 +166,15 @@ describe("PanelView", () => {
       );
     });
 
+    // Verify language switcher is at the bottom of Settings and version + GitHub footer is shown
+    const settingLabels = Array.from(
+      document.querySelectorAll(".settings-card .setting-label")
+    ).map((el) => el.textContent);
+    expect(settingLabels[settingLabels.length - 1]).toBe("语言 / Language");
+    expect(screen.getByText("PodsPal · 版本 v0.1.1")).toBeInTheDocument();
+    expect(screen.getByText("github.com/Achilles822/podspal")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "在浏览器打开 GitHub 项目主页" })).toBeInTheDocument();
+
     // Switch language to English live in Settings
     fireEvent.click(screen.getByRole("radio", { name: "English" }));
     await waitFor(() => {
@@ -148,6 +183,29 @@ describe("PanelView", () => {
       );
       expect(screen.getByText("Popup & Preferences")).toBeInTheDocument();
       expect(screen.getByText("Launch at Startup")).toBeInTheDocument();
+    });
+  });
+
+  it("renders Glisse volume slider on home and controls volume and mute", async () => {
+    mockGetPaired.mockResolvedValue([]);
+    render(<PanelView />);
+
+    const slider = await screen.findByRole("slider", { name: "音量" });
+    await waitFor(() => {
+      expect(slider).toHaveValue("64");
+      expect(screen.getByText("64%")).toBeInTheDocument();
+    });
+
+    fireEvent.change(slider, { target: { value: "82" } });
+    await waitFor(() => {
+      expect(mockSetVolume).toHaveBeenCalledWith(82);
+      expect(screen.getByText("82%")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "静音" }));
+    await waitFor(() => {
+      expect(mockSetMute).toHaveBeenCalledWith(true);
+      expect(screen.getByText("0%")).toBeInTheDocument();
     });
   });
 

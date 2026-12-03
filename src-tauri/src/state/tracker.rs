@@ -14,29 +14,38 @@ const CONFIRM_WINDOW_MS: u64 = 3_000;
 const DISCONNECTED_OPEN_CASE_MIN_RSSI: i16 = -58;
 /// Minimum RSSI for a high-confidence close-range open-case lock / takeover.
 const CLOSE_CASE_LOCK_MIN_RSSI: i16 = -55;
-/// Minimum RSSI for a new BLE address to override an already case-verified locked address.
-const CASE_OVERRIDE_MIN_RSSI: i16 = -48;
+/// Minimum RSSI to cache an unpaired pairing-mode open-case beacon for post-pairing hydration.
+const UNPAIRED_CACHE_MIN_RSSI: i16 = -65;
 /// How long a locked BLE address is held against rival same-model transmitters.
-const ADDR_HOLD_MS: u64 = 20_000;
-/// Cold-start election window for earbud-only packets so the closest transmitter wins.
+const ADDR_HOLD_MS: u64 = 45_000;
+/// Cold-start election window for close-range earbud-only packets so the closest transmitter wins.
 const ELECTION_WINDOW_MS: u64 = 1_200;
+/// Longer cold-start wait for distant/weak candidates (< -54 dBm) so the user's own nearby
+/// worn AirPods (which may advertise every 5-10s) arrive first and win over an office neighbor.
+const WEAK_ELECTION_WINDOW_MS: u64 = 6_000;
+/// Threshold separating a genuinely close desk-range headset from a distant office neighbor.
+const CLOSE_OWNED_MIN_RSSI: f32 = -54.0;
+/// Minimum RSSI advantage (dB) required for a closer transmitter to preempt an unverified weak lock.
+const STRONGER_PREEMPT_DELTA_DB: f32 = 8.0;
+/// Maximum RSSI drop (dB) allowed during an unverified BLE RPA handoff from a close headset.
+const MAX_HANDOFF_RSSI_DROP_DB: f32 = 10.0;
 /// Active rival comparison window for RSSI competition during cold-start election.
 const CANDIDATE_TTL_MS: u64 = 6_000;
 /// How long a quiet low-power worn AirPods candidate retains its frame count before resetting
 /// (worn AirPods with closed case can broadcast as infrequently as once every 6-15s).
 const CANDIDATE_RETENTION_MS: u64 = 25_000;
-/// Window within which sudden >= 30% earbud battery jumps from a different BLE address are
+/// Window within which sudden >= 20% earbud battery jumps from a different BLE address are
 /// rejected as a neighboring stranger's same-model headset (not an RPA rotation).
 const BATTERY_CONTINUITY_WINDOW_MS: u64 = 600_000;
-const MAX_CONTINUITY_BATTERY_DELTA: u8 = 20;
+const MAX_CONTINUITY_BATTERY_DELTA: u8 = 10;
 /// Minimum interval between disk persists of an unchanged case battery level (5 minutes).
 const CASE_PERSIST_REFRESH_MS: u64 = 300_000;
 /// Retention window for close-range open-case packets captured right before initial pairing completes.
-const RECENT_UNPAIRED_TTL_MS: u64 = 45_000;
-/// Ultra-close RSSI threshold allowing immediate 1-frame lock during an explicit fast-sync burst.
-const FAST_SYNC_INSTANT_MIN_RSSI: i16 = -46;
+const RECENT_UNPAIRED_TTL_MS: u64 = 60_000;
+/// Close-range RSSI threshold allowing immediate 1-frame lock during an explicit fast-sync burst.
+const FAST_SYNC_INSTANT_MIN_RSSI: i16 = -52;
 /// Duration of the fast-sync window triggered after pairing, connecting, or manual refresh.
-const FAST_SYNC_WINDOW_MS: u64 = 10_000;
+const FAST_SYNC_WINDOW_MS: u64 = 12_000;
 /// Ambient glow accent used for brand-neutral third-party Bluetooth headphones.
 const GENERIC_ACCENT_HEX: &str = "#5E9EFF";
 
@@ -80,6 +89,7 @@ struct CandidateAddr {
 struct LockedAddr {
     ble_addr: u64,
     last_seen_ms: u64,
+    ema_rssi: f32,
     case_verified: bool,
 }
 
@@ -143,7 +153,12 @@ impl ModelSession {
         true
     }
 
-    fn passes_battery_continuity(&self, packet: &ParsedApplePacket, now_ms: u64) -> bool {
+    fn passes_battery_continuity(
+        &self,
+        packet: &ParsedApplePacket,
+        candidate_ema_rssi: f32,
+        now_ms: u64,
+    ) -> bool {
         let Some(prev) = self.last_verified_battery else {
             return true;
         };
@@ -159,6 +174,13 @@ impl ModelSession {
             if a.abs_diff(b) > MAX_CONTINUITY_BATTERY_DELTA {
                 return false;
             }
+        }
+        // If user's owned headset recently reported both earbuds, block a distant single-bud-only
+        // neighbor (e.g. L:-- R:50% at -62 dBm) from hijacking the session on a quiet gap.
+        let prev_had_both = prev.left.is_some() && prev.right.is_some();
+        let next_missing_one = packet.left.level.is_none() || packet.right.level.is_none();
+        if prev_had_both && next_missing_one && candidate_ema_rssi < CLOSE_OWNED_MIN_RSSI {
+            return false;
         }
         true
     }
@@ -244,10 +266,14 @@ impl DeviceTracker {
         Some(snap.clone())
     }
 
-    /// Seeds already-connected third-party Bluetooth headphones and known paired MACs at startup
+    /// Seeds already-connected third-party Bluetooth headphones and known paired Apple MACs at startup
     /// without triggering an unsolicited popup.
     pub fn seed_connected_generic(&mut self, paired_devices: &[PairedAppleDevice], now_ms: u64) {
-        self.known_paired_macs = paired_devices.iter().map(|d| d.mac.clone()).collect();
+        self.known_paired_macs = paired_devices
+            .iter()
+            .filter(|d| d.is_apple)
+            .map(|d| d.mac.clone())
+            .collect();
         self.known_connected_generic = paired_devices
             .iter()
             .filter(|d| !d.is_apple && d.connected)
@@ -262,14 +288,28 @@ impl DeviceTracker {
     }
 
     /// Opens a brief fast-sync window (e.g. right after pairing, connecting, or manual refresh)
-    /// so ultra-close connected headsets lock on the very first fresh BLE frame.
+    /// so freshly connected headsets lock quickly. When no live snapshot is currently displayed,
+    /// clears stale transmitter locks so rotated RPAs or open-lid packets are accepted immediately.
     pub fn trigger_fast_sync(&mut self, now_ms: u64) {
         self.fast_sync_until_ms = now_ms.saturating_add(FAST_SYNC_WINDOW_MS);
+        let is_empty_or_stale = self
+            .current
+            .as_ref()
+            .is_none_or(|snap| now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS);
+        if is_empty_or_stale {
+            for session in self.sessions_by_model.values_mut() {
+                session.locked = None;
+                session.last_verified_battery = None;
+                session
+                    .candidates
+                    .retain(|_, c| now_ms.saturating_sub(c.last_seen_ms) <= CANDIDATE_TTL_MS);
+            }
+        }
     }
 
-    /// When a brand-new Apple headset appears in `paired_devices` (e.g. right after initial pairing),
-    /// immediately replays any close-range open-case BLE packet captured during the pairing flow
-    /// so L/R/Case battery renders instantaneously with zero wait.
+    /// When a brand-new Apple headset appears in `paired_devices` (e.g. right after initial pairing
+    /// or once Windows finishes resolving VID/PID), immediately replays any open-case BLE packet
+    /// captured during the pairing flow so L/R/Case battery renders instantaneously with zero wait.
     pub fn hydrate_newly_paired(
         &mut self,
         paired_devices: &[PairedAppleDevice],
@@ -284,22 +324,39 @@ impl DeviceTracker {
             .filter(|d| d.is_apple && !self.known_paired_macs.contains(&d.mac))
             .collect();
 
-        self.known_paired_macs = paired_devices.iter().map(|d| d.mac.clone()).collect();
+        self.known_paired_macs = paired_devices
+            .iter()
+            .filter(|d| d.is_apple)
+            .map(|d| d.mac.clone())
+            .collect();
 
         for dev in newly_paired_apple {
+            // Clear any leftover session lock from a prior pairing of the same model.
+            self.sessions_by_model.remove(&dev.model_id);
             if let Some(recent) = self.recent_unpaired_open_case.remove(&dev.model_id) {
                 if now_ms.saturating_sub(recent.seen_ms) <= RECENT_UNPAIRED_TTL_MS {
+                    let prev_fast_sync = self.fast_sync_until_ms;
+                    self.fast_sync_until_ms = now_ms.saturating_add(FAST_SYNC_WINDOW_MS);
+                    // Ensure newly paired open-case beacon is accepted even before Windows finishes
+                    // transitioning the device to connected=true or at desk distance (-65 dBm).
+                    let replay_rssi = recent.rssi.max(CLOSE_CASE_LOCK_MIN_RSSI);
                     let mut decision = self.ingest(
                         recent.ble_addr,
                         recent.packet,
-                        recent.rssi,
+                        replay_rssi,
                         now_ms,
                         settings,
                         paired_devices,
-                    )?;
+                    );
+                    if decision.is_none() {
+                        self.fast_sync_until_ms = prev_fast_sync;
+                        continue;
+                    }
+                    let d = decision.as_mut().unwrap();
+                    d.snapshot.rssi = recent.rssi;
                     // Initial hydration right after pairing updates the panel cleanly without a duplicate popup.
-                    decision.should_popup = false;
-                    return Some(decision);
+                    d.should_popup = false;
+                    return decision;
                 }
             }
         }
@@ -436,9 +493,9 @@ impl DeviceTracker {
             .filter(|d| d.is_apple && d.model_id == packet.model_id)
             .collect();
         if matching_paired.is_empty() {
-            // Silently remember close-range open-case pairing beacons for 45s (never shown while
+            // Silently remember open-case pairing beacons for 60s (never shown while
             // unpaired) so the moment pairing finishes we can display L/R/Case battery immediately.
-            if has_valid_case_open && rssi >= CLOSE_CASE_LOCK_MIN_RSSI {
+            if has_valid_case_open && rssi >= UNPAIRED_CACHE_MIN_RSSI {
                 self.recent_unpaired_open_case
                     .retain(|_, p| now_ms.saturating_sub(p.seen_ms) <= RECENT_UNPAIRED_TTL_MS);
                 let replace = match self.recent_unpaired_open_case.get(&packet.model_id) {
@@ -493,30 +550,69 @@ impl DeviceTracker {
         }
 
         let model_id = packet.model_id;
+        let in_fast_sync = now_ms <= self.fast_sync_until_ms;
+        let waiting_for_battery = self
+            .current
+            .as_ref()
+            .is_none_or(|snap| now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS);
         let session = self.sessions_by_model.entry(model_id).or_default();
         let candidate = session.record_candidate(ble_addr, rssi, now_ms);
-        let is_close_case_open = has_valid_case_open && rssi >= CLOSE_CASE_LOCK_MIN_RSSI;
+        // When connected and explicitly waiting for battery (or in fast-sync), opening the case lid
+        // at any accepted RSSI refreshes immediately; otherwise require close range (>= -55 dBm).
+        let is_close_case_open = has_valid_case_open
+            && (rssi >= CLOSE_CASE_LOCK_MIN_RSSI
+                || (is_connected
+                    && (waiting_for_battery || in_fast_sync)
+                    && session.is_strongest_recent(ble_addr, now_ms)));
 
         let accepted_transmitter = match session.locked {
             Some(mut locked) if locked.ble_addr == ble_addr => {
                 locked.last_seen_ms = now_ms;
+                locked.ema_rssi = 0.35 * f32::from(rssi) + 0.65 * locked.ema_rssi;
                 locked.case_verified |= is_close_case_open;
                 session.locked = Some(locked);
                 true
             }
             Some(locked) => {
                 let locked_still_active = now_ms.saturating_sub(locked.last_seen_ms) <= ADDR_HOLD_MS;
+                // AirPods Pro 2 charging case often uses a distinct BLE RPA from the worn earbuds,
+                // so a close open-lid broadcast (2 frames, or 1 frame when waiting/fast-sync)
+                // should reliably refresh the panel without getting blocked by the old earbud RPA.
+                let can_override_case = is_close_case_open
+                    && (candidate.frame_count >= 2 || waiting_for_battery || in_fast_sync)
+                    && (!locked.case_verified
+                        || waiting_for_battery
+                        || in_fast_sync
+                        || rssi >= CLOSE_CASE_LOCK_MIN_RSSI);
+                // If an unverified weak lock (e.g. a -62 dBm neighbor picked up on cold start)
+                // is active, immediately preempt it once a much closer headset (>= -54 dBm and
+                // >= 8 dB stronger) confirms 2+ frames.
+                let can_preempt_weak_lock = !locked.case_verified
+                    && candidate.frame_count >= 2
+                    && candidate.ema_rssi >= CLOSE_OWNED_MIN_RSSI
+                    && candidate.ema_rssi >= locked.ema_rssi + STRONGER_PREEMPT_DELTA_DB
+                    && session.is_strongest_recent(ble_addr, now_ms);
+                // During an unverified RPA handoff, a previously close headset does not suddenly
+                // jump >= 10 dB weaker to office-neighbor distance.
+                let passes_rssi_handoff = locked.ema_rssi < CLOSE_OWNED_MIN_RSSI
+                    || candidate.ema_rssi >= locked.ema_rssi - MAX_HANDOFF_RSSI_DROP_DB;
+
                 if locked_still_active {
-                    // While the owned transmitter is actively broadcasting, only allow a different
-                    // BLE address to take over on a confirmed close-range open-case event.
-                    let can_override_case = is_close_case_open
-                        && candidate.frame_count >= 2
-                        && (!locked.case_verified || rssi >= CASE_OVERRIDE_MIN_RSSI);
                     if can_override_case {
                         session.locked = Some(LockedAddr {
                             ble_addr,
                             last_seen_ms: now_ms,
+                            ema_rssi: candidate.ema_rssi,
                             case_verified: true,
+                        });
+                        session.last_verified_battery = None;
+                        true
+                    } else if can_preempt_weak_lock {
+                        session.locked = Some(LockedAddr {
+                            ble_addr,
+                            last_seen_ms: now_ms,
+                            ema_rssi: candidate.ema_rssi,
+                            case_verified: false,
                         });
                         session.last_verified_battery = None;
                         true
@@ -527,18 +623,30 @@ impl DeviceTracker {
                     session.locked = Some(LockedAddr {
                         ble_addr,
                         last_seen_ms: now_ms,
+                        ema_rssi: candidate.ema_rssi,
                         case_verified: true,
                     });
                     session.last_verified_battery = None;
                     true
-                } else if session.passes_battery_continuity(&packet, now_ms)
-                    && candidate.frame_count >= 2
-                    && session.is_strongest_recent(ble_addr, now_ms)
-                {
-                    // Seamless handoff after BLE RPA rotation (consistent battery + strongest signal).
+                } else if can_preempt_weak_lock {
                     session.locked = Some(LockedAddr {
                         ble_addr,
                         last_seen_ms: now_ms,
+                        ema_rssi: candidate.ema_rssi,
+                        case_verified: false,
+                    });
+                    session.last_verified_battery = None;
+                    true
+                } else if passes_rssi_handoff
+                    && session.passes_battery_continuity(&packet, candidate.ema_rssi, now_ms)
+                    && candidate.frame_count >= 2
+                    && session.is_strongest_recent(ble_addr, now_ms)
+                {
+                    // Seamless handoff after BLE RPA rotation (consistent battery + proximity + strongest signal).
+                    session.locked = Some(LockedAddr {
+                        ble_addr,
+                        last_seen_ms: now_ms,
+                        ema_rssi: candidate.ema_rssi,
                         case_verified: false,
                     });
                     true
@@ -551,31 +659,47 @@ impl DeviceTracker {
                     session.locked = Some(LockedAddr {
                         ble_addr,
                         last_seen_ms: now_ms,
+                        ema_rssi: candidate.ema_rssi,
                         case_verified: true,
                     });
                     session.last_verified_battery = None;
                     true
-                } else if !session.passes_battery_continuity(&packet, now_ms) {
+                } else if !session.passes_battery_continuity(&packet, candidate.ema_rssi, now_ms) {
                     false
                 } else {
-                    // Cold-start election for earbud-only packets: wait briefly so a closer
-                    // headset wins over a farther colleague who happened to broadcast first.
-                    // During an explicit fast-sync burst, allow ultra-close (>= -46 dBm) sole
-                    // transmitters to lock immediately on the first frame.
-                    let in_fast_sync = now_ms <= self.fast_sync_until_ms;
+                    // Cold-start election for earbud-only packets:
+                    // - During explicit fast-sync (post-pair / connect / manual refresh), close
+                    //   headsets (>= -52 dBm) lock on frame 1 and desk-range headsets lock in 2 frames.
+                    // - Normal passive cold-start: close transmitters (>= -54 dBm) elect quickly;
+                    //   weak/distant transmitters (< -54 dBm) wait 6s + 3 frames so closer owned buds win.
+                    let is_weak_candidate = candidate.ema_rssi < CLOSE_OWNED_MIN_RSSI;
                     let instant_fast_lock = in_fast_sync
                         && rssi >= FAST_SYNC_INSTANT_MIN_RSSI
                         && session.is_strongest_recent(ble_addr, now_ms);
-                    let election_ready = instant_fast_lock
-                        || candidate.frame_count >= 3
-                        || (candidate.frame_count >= 2
-                            && (in_fast_sync
-                                || now_ms.saturating_sub(candidate.first_seen_ms)
-                                    >= ELECTION_WINDOW_MS));
+                    let election_ready = if instant_fast_lock {
+                        true
+                    } else if is_weak_candidate {
+                        if in_fast_sync {
+                            candidate.frame_count >= 2
+                                && now_ms.saturating_sub(candidate.first_seen_ms)
+                                    >= ELECTION_WINDOW_MS
+                        } else {
+                            candidate.frame_count >= 3
+                                && now_ms.saturating_sub(candidate.first_seen_ms)
+                                    >= WEAK_ELECTION_WINDOW_MS
+                        }
+                    } else {
+                        candidate.frame_count >= 3
+                            || (candidate.frame_count >= 2
+                                && (in_fast_sync
+                                    || now_ms.saturating_sub(candidate.first_seen_ms)
+                                        >= ELECTION_WINDOW_MS))
+                    };
                     if election_ready && session.is_strongest_recent(ble_addr, now_ms) {
                         session.locked = Some(LockedAddr {
                             ble_addr,
                             last_seen_ms: now_ms,
+                            ema_rssi: candidate.ema_rssi,
                             case_verified: false,
                         });
                         true
@@ -740,10 +864,20 @@ impl DeviceTracker {
         false
     }
 
-    /// Clears current snapshot and cached case batteries for devices no longer in `paired_devices`.
-    /// Returns `(snapshot_pruned, case_cache_dirty)`.
+    /// Clears current snapshot, stale model locks, and cached case batteries for devices no longer
+    /// in `paired_devices`. Returns `(snapshot_pruned, case_cache_dirty)`.
     pub fn prune_unpaired(&mut self, paired_devices: &[PairedAppleDevice]) -> (bool, bool) {
         let paired_macs: HashSet<&str> = paired_devices.iter().map(|d| d.mac.as_str()).collect();
+        let paired_apple_models: HashSet<u16> = paired_devices
+            .iter()
+            .filter(|d| d.is_apple && d.model_id != 0)
+            .map(|d| d.model_id)
+            .collect();
+        self.sessions_by_model
+            .retain(|model_id, _| paired_apple_models.contains(model_id));
+        self.known_paired_macs
+            .retain(|mac| paired_macs.contains(mac.as_str()));
+
         let prev_len = self.case_cache_by_mac.len();
         self.case_cache_by_mac
             .retain(|mac, _| paired_macs.contains(mac.as_str()));
@@ -891,12 +1025,12 @@ mod tests {
             .ingest(0xAAAA, sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
             .is_none());
 
-        // Cold-start closed-case/earbud packets elect after election window / 3 frames
+        // Cold-start close-range (-48 dBm) closed-case/earbud packets elect after election window
         assert!(tracker
-            .ingest(0xAAAA, sample_packet(0x2420, false, 1), -62, 1_200, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, false, 1), -48, 1_200, &settings, &paired)
             .is_none());
         let d = tracker
-            .ingest(0xAAAA, sample_packet(0x2420, false, 1), -62, 2_500, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, false, 1), -48, 2_500, &settings, &paired)
             .expect("connected paired device elected after window");
         assert_eq!(d.snapshot.model_name, "我的AirPods Pro");
         assert!(!d.should_popup);
@@ -928,28 +1062,77 @@ mod tests {
             .is_none());
         assert_eq!(tracker.snapshot(3_500).unwrap().left.level, Some(90));
 
-        // Even after user's headset is quiet for 25s (past ADDR_HOLD_MS), battery continuity
+        // Even after user's headset is quiet for 50s (past ADDR_HOLD_MS), battery continuity
         // rejects neighbor's impossible 90% -> 20% jump!
         assert!(tracker
-            .ingest(0xBBBB, neighbor.clone(), -52, 28_000, &settings, &paired)
+            .ingest(0xBBBB, neighbor.clone(), -52, 51_000, &settings, &paired)
             .is_none());
         assert!(tracker
-            .ingest(0xBBBB, neighbor, -52, 30_000, &settings, &paired)
+            .ingest(0xBBBB, neighbor, -52, 53_000, &settings, &paired)
             .is_none());
 
-        // When user's own headset rotates its BLE RPA (0xAAAA -> 0xCCCC) with continuous battery (80%/80%),
-        // tracker seamlessly hands off to 0xCCCC!
+        // When user's own headset rotates its BLE RPA (0xAAAA -> 0xCCCC) with continuous battery (80%/80%)
+        // and similar proximity (-47 dBm), tracker seamlessly hands off to 0xCCCC!
         let mut rotated = sample_packet(0x2420, false, 1);
         rotated.left.level = Some(80);
         rotated.right.level = Some(80);
         rotated.case = BatteryReading::UNAVAILABLE;
         assert!(tracker
-            .ingest(0xCCCC, rotated.clone(), -47, 31_000, &settings, &paired)
+            .ingest(0xCCCC, rotated.clone(), -47, 54_000, &settings, &paired)
             .is_none());
         let handed_off = tracker
-            .ingest(0xCCCC, rotated, -47, 31_400, &settings, &paired)
+            .ingest(0xCCCC, rotated, -47, 54_400, &settings, &paired)
             .expect("RPA rotation with continuous battery accepted");
         assert_eq!(handed_off.snapshot.left.level, Some(80));
+    }
+
+    #[test]
+    fn closer_owned_headset_preempts_weak_neighbor_and_blocks_distant_single_bud_hijack() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        let mut neighbor = sample_packet(0x2420, false, 1);
+        neighbor.left = BatteryReading::UNAVAILABLE;
+        neighbor.right.level = Some(50);
+        neighbor.case = BatteryReading::UNAVAILABLE;
+
+        // Distant neighbor (-62 dBm) takes >= 6s & 3 frames before cold-start lock
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -62, 1_000, &settings, &paired)
+            .is_none());
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -62, 2_500, &settings, &paired)
+            .is_none());
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -62, 4_000, &settings, &paired)
+            .is_none());
+        let weak_lock = tracker
+            .ingest(0xBBBB, neighbor.clone(), -62, 7_500, &settings, &paired)
+            .expect("weak sole candidate eventually locks after 6s");
+        assert_eq!(weak_lock.snapshot.right.level, Some(50));
+
+        // User's own AirPods Pro right at desk (-42 dBm, L:70% R:70%) preempts weak -62 dBm lock in 2 frames!
+        let mut own = sample_packet(0x2420, false, 1);
+        own.left.level = Some(70);
+        own.right.level = Some(70);
+        own.case = BatteryReading::UNAVAILABLE;
+        assert!(tracker
+            .ingest(0xAAAA, own.clone(), -42, 8_000, &settings, &paired)
+            .is_none());
+        let preempted = tracker
+            .ingest(0xAAAA, own, -42, 8_400, &settings, &paired)
+            .expect("closer -42 dBm headset preempts unverified -62 dBm lock");
+        assert_eq!(preempted.snapshot.left.level, Some(70));
+        assert_eq!(preempted.snapshot.right.level, Some(70));
+
+        // Even 55s later (past ADDR_HOLD_MS), the distant -62 dBm neighbor (L:-- R:50%) MUST NOT hijack back!
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -62, 65_000, &settings, &paired)
+            .is_none());
+        assert!(tracker
+            .ingest(0xBBBB, neighbor, -62, 66_000, &settings, &paired)
+            .is_none());
     }
 
     #[test]
@@ -1306,5 +1489,94 @@ mod tests {
             .ingest(0xAAAA, own, -40, 1_400, &settings, &paired)
             .expect("ultra-close headset locks immediately during fast-sync");
         assert_eq!(fast.snapshot.left.level, Some(90));
+    }
+
+    #[test]
+    fn unpair_and_repair_clears_stale_lock_and_hydrates_even_after_delayed_vid_pid() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let initial_paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        tracker.seed_connected_generic(&initial_paired, 1_000);
+
+        // Lock onto old BLE address before unpairing
+        tracker
+            .ingest(0xAAAA, sample_packet(0x2420, true, 1), -42, 2_000, &settings, &initial_paired)
+            .unwrap();
+
+        // User unpairs -> stale session lock must be purged
+        let (pruned, _) = tracker.prune_unpaired(&[]);
+        assert!(pruned);
+
+        // User enters pairing mode (rotated BLE addr 0xBBBB at desk distance -60 dBm)
+        let mut pairing_pkt = sample_packet(0x2420, true, 2);
+        pairing_pkt.left.level = Some(80);
+        pairing_pkt.right.level = Some(80);
+        pairing_pkt.case.level = Some(50);
+        assert!(tracker
+            .ingest(0xBBBB, pairing_pkt, -60, 5_000, &settings, &[])
+            .is_none());
+
+        // Poll 1: Windows added MAC to registry before VID/PID resolved (is_apple = false)
+        let provisional = vec![PairedAppleDevice {
+            mac: "40B3FA120900".into(),
+            model_id: 0,
+            name: "洋的AirPods Pro".into(),
+            connected: false,
+            is_apple: false,
+            category: HeadphoneCategory::GenericBuds,
+            battery_level: None,
+        }];
+        assert!(tracker
+            .hydrate_newly_paired(&provisional, 6_000, &settings)
+            .is_none());
+
+        // Poll 2: VID/PID resolves -> hydrate_newly_paired must STILL fire and display battery!
+        let resolved = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let hydrated = tracker
+            .hydrate_newly_paired(&resolved, 7_000, &settings)
+            .expect("hydrates immediately once VID/PID resolves");
+        assert_eq!(hydrated.snapshot.left.level, Some(80));
+        assert_eq!(hydrated.snapshot.case.level, Some(50));
+        assert_eq!(hydrated.snapshot.rssi, -60);
+    }
+
+    #[test]
+    fn open_lid_and_manual_refresh_recover_immediately_when_waiting_for_battery() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        // Initially locked onto earbud RPA 0xAAAA
+        tracker
+            .ingest(0xAAAA, sample_packet(0x2420, true, 1), -42, 1_000, &settings, &paired)
+            .unwrap();
+
+        // 35s pass without beacons -> UI clears snapshot and shows "waiting for battery"
+        assert!(tracker.expire_stale(36_000));
+        assert!(tracker.snapshot(36_000).is_none());
+
+        // User opens charging case (broadcasts from distinct case RPA 0xCCCC at -58 dBm)
+        // Even though ADDR_HOLD_MS (45s) hasn't elapsed, waiting_for_battery accepts frame 1!
+        let mut open_case = sample_packet(0x2420, true, 2);
+        open_case.left.level = Some(70);
+        open_case.right.level = Some(70);
+        open_case.case.level = Some(40);
+        let recovered = tracker
+            .ingest(0xCCCC, open_case, -58, 37_000, &settings, &paired)
+            .expect("open-lid packet immediately refreshes when waiting for battery");
+        assert_eq!(recovered.snapshot.left.level, Some(70));
+        assert_eq!(recovered.snapshot.case.level, Some(40));
+
+        // Expire again, then click Refresh -> trigger_fast_sync unlocks stale RPA so fresh bud frame at -50 dBm locks on frame 1!
+        assert!(tracker.expire_stale(75_000));
+        tracker.trigger_fast_sync(76_000);
+        let mut fresh_bud = sample_packet(0x2420, false, 2);
+        fresh_bud.left.level = Some(60);
+        fresh_bud.right.level = Some(60);
+        fresh_bud.case = BatteryReading::UNAVAILABLE;
+        let refreshed = tracker
+            .ingest(0xDDDD, fresh_bud, -50, 76_500, &settings, &paired)
+            .expect("manual refresh unlocks stale RPA and accepts frame 1 at -50 dBm");
+        assert_eq!(refreshed.snapshot.left.level, Some(60));
     }
 }

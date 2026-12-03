@@ -162,9 +162,10 @@ pub fn parse_proximity_pairing(payload: &[u8]) -> Option<ParsedApplePacket> {
     if payload.len() < MIN_PAYLOAD_LEN {
         return None;
     }
+    // Byte 2 is 0x01 for normal status broadcasts and 0x00 during initial pairing mode.
     if payload[0] != PROXIMITY_PAIRING_TYPE
         || payload[1] != PROXIMITY_PAIRING_LENGTH
-        || payload[2] != 0x01
+        || (payload[2] != 0x01 && payload[2] != 0x00)
     {
         return None;
     }
@@ -365,5 +366,18 @@ mod tests {
         let parsed = parse_proximity_pairing(&raw).expect("unknown model should still parse");
         assert_eq!(parsed.model_name, "Apple Audio Device");
         assert_eq!(parsed.left.level, Some(70));
+    }
+
+    #[test]
+    fn parses_pairing_mode_beacon_with_zero_prefix() {
+        let mut raw = make_raw_packet(0x2420, 0x20, 0x89, 0x07, 0x05, 0x00);
+        raw[2] = 0x00; // Pairing mode prefix
+        let parsed = parse_proximity_pairing(&raw).expect("pairing-mode beacon should parse");
+        assert_eq!(parsed.left.level, Some(90));
+        assert_eq!(parsed.right.level, Some(80));
+        assert_eq!(parsed.case.level, Some(70));
+
+        raw[2] = 0x02; // Invalid prefix must still be rejected
+        assert!(parse_proximity_pairing(&raw).is_none());
     }
 }

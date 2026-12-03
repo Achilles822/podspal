@@ -1,4 +1,4 @@
-import { Button, Glass } from "glisse";
+import { Button } from "glisse";
 import { X } from "lucide-react";
 
 import { getMessages } from "../lib/i18n";
@@ -45,7 +45,7 @@ export function PopupCard({
           }}
         />
 
-        <Glass variant="clear" className="glass-surface">
+        <div className="glass-surface">
           <div className="popup-inner">
             <div className="popup-header">
               <div className="popup-title-group">
@@ -127,7 +127,7 @@ export function PopupCard({
               </div>
             )}
           </div>
-        </Glass>
+        </div>
       </div>
     </div>
   );

@@ -66,6 +66,18 @@ export type AdapterStatus =
   | { status: "unavailable" }
   | { status: "error"; message: string };
 
+export interface AudioVolumeState {
+  level: number;
+  muted: boolean;
+  available: boolean;
+}
+
+export const DEFAULT_VOLUME: AudioVolumeState = {
+  level: 50,
+  muted: false,
+  available: true,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   popupPosition: "bottom-center",
   popupDurationSecs: 5,
