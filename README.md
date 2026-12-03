@@ -115,4 +115,4 @@ Click the **PodsPal** Obsidian Titanium icon in the Windows system tray to open 
 
 ## License
 
-Released under the [MIT License](./LICENSE).
+Released under the [MIT License](./LICENSE) · Part of [EmptySet Software](https://emptyset.site/).
