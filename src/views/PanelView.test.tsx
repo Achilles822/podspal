@@ -138,6 +138,25 @@ describe("PanelView", () => {
     });
   });
 
+  it("displays connected headphone card immediately on startup even before first BLE battery frame", async () => {
+    mockGetPaired.mockResolvedValue([
+      {
+        mac: "40B3FA12093A",
+        modelId: 0x2420,
+        name: "洋的AirPods Pro",
+        connected: true,
+        isApple: true,
+        category: "air-pods-pro",
+        batteryLevel: null,
+      },
+    ]);
+    render(<PanelView />);
+
+    expect(await screen.findByText("洋的AirPods Pro")).toBeInTheDocument();
+    expect(screen.getByText("蓝牙已连接")).toBeInTheDocument();
+    expect(screen.queryByText("耳机未在附近")).not.toBeInTheDocument();
+  });
+
   it("displays third-party Bluetooth headphones with native Windows battery level", async () => {
     mockGetPaired.mockResolvedValue([
       {
@@ -152,9 +171,12 @@ describe("PanelView", () => {
     ]);
     render(<PanelView />);
 
-    await screen.findByText("耳机未在附近");
-    fireEvent.click(screen.getByRole("button", { name: "设备管理" }));
+    // Home immediately shows connected third-party card with native 85% battery
     expect(await screen.findByText("WH-1000XM5")).toBeInTheDocument();
+    expect(screen.getByText("85%")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "设备管理" }));
+    expect(await screen.findByText("已配对耳机")).toBeInTheDocument();
     expect(screen.getByText("已连接 · 85%")).toBeInTheDocument();
   });
 });

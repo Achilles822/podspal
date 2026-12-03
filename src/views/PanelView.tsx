@@ -274,8 +274,8 @@ export function PanelView() {
     snapshot.modelId !== 0 &&
     settings.lockedModelId === snapshot.modelId;
 
-  const primaryPaired =
-    pairedDevices.find((d) => d.connected) ?? pairedDevices[0] ?? null;
+  const connectedPaired = pairedDevices.find((d) => d.connected) ?? null;
+  const primaryPaired = connectedPaired ?? pairedDevices[0] ?? null;
 
   const activePaired = snapshot
     ? (snapshot.mac
@@ -517,6 +517,53 @@ export function PanelView() {
                             <span>{formatRelativeTime(snapshot.lastSeenMs, nowMs)}</span>
                           </div>
                         </>
+                      ) : connectedPaired ? (
+                        <>
+                          <div className="device-card-top">
+                            <div className="popup-title-group">
+                              <span className="live-dot" />
+                              <span className="popup-title">{connectedPaired.name}</span>
+                            </div>
+                            <Button
+                              variant="glass"
+                              size="sm"
+                              loading={busyMac === connectedPaired.mac}
+                              onClick={() => void handleToggleConnection(connectedPaired)}
+                            >
+                              断开
+                            </Button>
+                          </div>
+
+                          <div className="artwork-stage" style={{ height: 64 }}>
+                            <HeadphoneArtwork
+                              category={connectedPaired.category}
+                              accentHex="#5AC8FA"
+                              compact
+                            />
+                          </div>
+
+                          {connectedPaired.batteryLevel !== null ? (
+                            <div className="capsules-grid single">
+                              <BatteryCapsule
+                                label="耳机电量"
+                                badge="🎧"
+                                reading={{
+                                  level: connectedPaired.batteryLevel,
+                                  charging: false,
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <div className="connected-sync-hint">
+                              蓝牙已连接 · 正在等待耳机电量广播（开盖可立即刷新）
+                            </div>
+                          )}
+
+                          <div className="device-meta-line">
+                            <span>蓝牙已连接</span>
+                            <span>{connectedPaired.isApple ? "BLE 电量同步中" : "已就绪"}</span>
+                          </div>
+                        </>
                       ) : (
                         <div className="empty-state">
                           <div className="empty-icon">
@@ -533,12 +580,12 @@ export function PanelView() {
                           {primaryPaired && (
                             <div className="empty-actions">
                               <Button
-                                variant={primaryPaired.connected ? "glass" : "filled"}
+                                variant="filled"
                                 size="sm"
                                 loading={busyMac === primaryPaired.mac}
                                 onClick={() => void handleToggleConnection(primaryPaired)}
                               >
-                                {primaryPaired.connected ? "断开连接" : "尝试连接"}
+                                尝试连接
                               </Button>
                               <Button
                                 variant="glass"

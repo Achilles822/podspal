@@ -160,9 +160,20 @@ fn process_packet(app: &AppHandle, ble_addr: u64, packet: ParsedApplePacket, rss
 
 fn update_tray_tooltip(app: &AppHandle, snapshot: Option<&PodsSnapshot>) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let text = snapshot
-            .map(PodsSnapshot::tray_summary)
-            .unwrap_or_else(|| DEFAULT_TRAY_TOOLTIP.to_string());
+        let text = if let Some(snap) = snapshot {
+            snap.tray_summary()
+        } else {
+            let state = app.state::<AppState>();
+            let connected_name = state.paired_devices.lock().ok().and_then(|list| {
+                list.iter()
+                    .find(|d| d.connected)
+                    .map(|d| match d.battery_level {
+                        Some(pct) => format!("PodsPal — {} · {pct}%", d.name),
+                        None => format!("PodsPal — {} · 已连接", d.name),
+                    })
+            });
+            connected_name.unwrap_or_else(|| DEFAULT_TRAY_TOOLTIP.to_string())
+        };
         let _ = tray.set_tooltip(Some(&text));
     }
 }
@@ -221,6 +232,13 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
             if pruned {
                 update_tray_tooltip(app, None);
                 let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+            } else if changed {
+                let current_snap = state
+                    .tracker
+                    .lock()
+                    .ok()
+                    .and_then(|t| t.snapshot(now_ms()));
+                update_tray_tooltip(app, current_snap.as_ref());
             }
         }
     }
@@ -667,6 +685,11 @@ pub fn run() {
             }
 
             setup_tray(handle, initial_autostart)?;
+            {
+                let state = handle.state::<AppState>();
+                let init_snap = state.tracker.lock().ok().and_then(|t| t.snapshot(now_ms()));
+                update_tray_tooltip(handle, init_snap.as_ref());
+            }
 
             let _ = start_or_restart_ble(handle);
 

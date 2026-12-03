@@ -19,8 +19,11 @@ const CASE_OVERRIDE_MIN_RSSI: i16 = -48;
 const ADDR_HOLD_MS: u64 = 20_000;
 /// Cold-start election window for earbud-only packets so the closest transmitter wins.
 const ELECTION_WINDOW_MS: u64 = 1_200;
-/// Active candidate retention window for RSSI comparison during election.
-const CANDIDATE_TTL_MS: u64 = 5_000;
+/// Active rival comparison window for RSSI competition during cold-start election.
+const CANDIDATE_TTL_MS: u64 = 6_000;
+/// How long a quiet low-power worn AirPods candidate retains its frame count before resetting
+/// (worn AirPods with closed case can broadcast as infrequently as once every 6-15s).
+const CANDIDATE_RETENTION_MS: u64 = 25_000;
 /// Window within which sudden >= 30% earbud battery jumps from a different BLE address are
 /// rejected as a neighboring stranger's same-model headset (not an RPA rotation).
 const BATTERY_CONTINUITY_WINDOW_MS: u64 = 600_000;
@@ -87,13 +90,13 @@ struct ModelSession {
 impl ModelSession {
     fn record_candidate(&mut self, ble_addr: u64, rssi: i16, now_ms: u64) -> CandidateAddr {
         self.candidates
-            .retain(|_, c| now_ms.saturating_sub(c.last_seen_ms) <= CANDIDATE_TTL_MS * 3);
+            .retain(|_, c| now_ms.saturating_sub(c.last_seen_ms) <= CANDIDATE_RETENTION_MS);
 
         let entry = self
             .candidates
             .entry(ble_addr)
             .and_modify(|c| {
-                if now_ms.saturating_sub(c.last_seen_ms) > CANDIDATE_TTL_MS {
+                if now_ms.saturating_sub(c.last_seen_ms) > CANDIDATE_RETENTION_MS {
                     c.ema_rssi = f32::from(rssi);
                     c.first_seen_ms = now_ms;
                     c.frame_count = 1;
