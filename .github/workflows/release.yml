@@ -1,0 +1,134 @@
+name: Build & Release Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore:
+      - "README.md"
+      - "README.zh-CN.md"
+      - "LICENSE"
+      - "assets/readme/**"
+      - "website/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run frontend tests and typecheck
+        run: |
+          pnpm test -- --run
+          pnpm build
+
+      - name: Run Rust clippy and unit tests
+        shell: pwsh
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Windows portable executable and NSIS installer
+        run: pnpm tauri build --bundles nsis
+
+      - name: Prepare release artifacts and checksums
+        id: meta
+        shell: pwsh
+        run: |
+          $conf = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $version = $conf.version
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $tag = "v$version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+
+          $portableSrc = "src-tauri/target/release/podspal.exe"
+          if (-not (Test-Path $portableSrc)) {
+            throw "Expected portable binary not found at $portableSrc"
+          }
+          Copy-Item $portableSrc "release-assets/PodsPal-Portable-x64.exe" -Force
+          Copy-Item $portableSrc "release-assets/PodsPal-$version-portable-x64.exe" -Force
+
+          $nsisInstaller = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if ($nsisInstaller) {
+            Copy-Item $nsisInstaller.FullName "release-assets/PodsPal-Setup-x64.exe" -Force
+            Copy-Item $nsisInstaller.FullName "release-assets/PodsPal-$version-x64-setup.exe" -Force
+          }
+
+          $hashes = Get-ChildItem "release-assets/*.exe" | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          $hashes | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding utf8
+
+          Get-ChildItem "release-assets" | Format-Table Name, Length
+
+      - name: Sync release tag on main push
+        if: github.ref_type != 'tag'
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f $tag HEAD
+          git push origin "refs/tags/$tag" --force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: PodsPal ${{ steps.meta.outputs.tag }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ### Downloads / 下载说明
+
+            - **Portable (Single File / 免安装便携版 — 推荐)**：[`PodsPal-Portable-x64.exe`](https://github.com/Achilles822/podspal/releases/latest/download/PodsPal-Portable-x64.exe)
+            - **Windows Installer (NSIS 安装包)**：[`PodsPal-Setup-x64.exe`](https://github.com/Achilles822/podspal/releases/latest/download/PodsPal-Setup-x64.exe)
+
+            > Windows 10 (1903+) / Windows 11 · Driverless · Built with Tauri v2 + Rust.
+          files: |
+            release-assets/*.exe
+            release-assets/SHA256SUMS.txt
