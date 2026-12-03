@@ -571,9 +571,13 @@ async fn unpair_bluetooth_device(
 ) -> Result<Vec<PairedAppleDevice>, String> {
     suppress_panel_blur(&app, 10_000);
     let target_mac = mac.to_ascii_uppercase();
-    let unpair_res = tauri::async_runtime::spawn_blocking(move || control::unpair_device(&mac))
-        .await
-        .map_err(|e| format!("取消配对任务异常: {e}"))?;
+    let unpair_res = tokio::time::timeout(
+        Duration::from_secs(8),
+        tauri::async_runtime::spawn_blocking(move || control::unpair_device(&mac)),
+    )
+    .await
+    .map_err(|_| "移除配对超时，请稍后重试或在系统蓝牙设置中移除".to_string())?
+    .map_err(|e| format!("取消配对任务异常: {e}"))?;
 
     if let Err(err) = unpair_res {
         suppress_panel_blur(&app, 1_200);
@@ -583,7 +587,7 @@ async fn unpair_bluetooth_device(
 
     let mut latest = Vec::new();
     for _ in 0..5 {
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let app_clone = app.clone();
         latest =
             tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))

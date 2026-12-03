@@ -192,19 +192,6 @@ mod platform {
         }
     }
 
-    fn format_mac_colon(mac: u64) -> String {
-        let hex = format_mac_hex(mac);
-        format!(
-            "{}:{}:{}:{}:{}:{}",
-            &hex[0..2],
-            &hex[2..4],
-            &hex[4..6],
-            &hex[6..8],
-            &hex[8..10],
-            &hex[10..12]
-        )
-    }
-
     fn extract_mac_from_aep_id(id: &str) -> Option<String> {
         let tail = id.rsplit(['-', '\\', '#']).next()?;
         parse_mac_hex(tail).map(format_mac_hex)
@@ -215,79 +202,31 @@ mod platform {
         lower.contains("airpods") || lower.contains("beats") || lower.contains("powerbeats")
     }
 
-    fn unpair_matching_aeps(mac: u64) -> bool {
-        let mac_plain = format_mac_hex(mac);
-        let mac_colon = format_mac_colon(mac);
-        let mut any_unpaired = false;
-
-        // Query both Classic Bluetooth and BLE paired Association Endpoints so dual-mode
-        // headsets (like AirPods Pro 2 with Find My / LE endpoints) are fully unpaired.
-        let aqs = HSTRING::from(
-            "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True",
-        );
-
-        if let Ok(op) = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
-            &aqs,
-            None,
-            DeviceInformationKind::AssociationEndpoint,
-        ) {
-            if let Ok(collection) = op.get() {
-                let count = collection.Size().unwrap_or(0);
-                for idx in 0..count {
-                    let Ok(info) = collection.GetAt(idx) else {
-                        continue;
-                    };
-                    let id_upper = info
-                        .Id()
-                        .map(|s| s.to_string().to_ascii_uppercase())
-                        .unwrap_or_default();
-                    if !id_upper.contains(&mac_colon) && !id_upper.contains(&mac_plain) {
-                        continue;
-                    }
-                    if let Ok(pairing) = info.Pairing() {
-                        if pairing.IsPaired().unwrap_or(false) {
-                            if let Ok(res_op) = pairing.UnpairAsync() {
-                                if let Ok(res) = res_op.get() {
-                                    if matches!(
-                                        res.Status(),
-                                        Ok(DeviceUnpairingResultStatus::Unpaired)
-                                            | Ok(DeviceUnpairingResultStatus::AlreadyUnpaired)
-                                    ) {
-                                        any_unpaired = true;
-                                    }
-                                }
-                            }
-                        }
+    fn unpair_via_winrt_fallback(mac: u64) -> bool {
+        let Ok(op) = BluetoothDevice::FromBluetoothAddressAsync(mac) else {
+            return false;
+        };
+        let Ok(device) = op.get() else {
+            return false;
+        };
+        let mut ok = false;
+        if let Ok(info) = device.DeviceInformation() {
+            if let Ok(pairing) = info.Pairing() {
+                if !pairing.IsPaired().unwrap_or(false) {
+                    ok = true;
+                } else if let Ok(res_op) = pairing.UnpairAsync() {
+                    if let Ok(res) = res_op.get() {
+                        ok = matches!(
+                            res.Status(),
+                            Ok(DeviceUnpairingResultStatus::Unpaired)
+                                | Ok(DeviceUnpairingResultStatus::AlreadyUnpaired)
+                        );
                     }
                 }
             }
         }
-
-        // Also attempt unpair via Classic BluetoothDevice handle as backup.
-        if let Ok(op) = BluetoothDevice::FromBluetoothAddressAsync(mac) {
-            if let Ok(device) = op.get() {
-                if let Ok(info) = device.DeviceInformation() {
-                    if let Ok(pairing) = info.Pairing() {
-                        if pairing.IsPaired().unwrap_or(false) {
-                            if let Ok(res_op) = pairing.UnpairAsync() {
-                                if let Ok(res) = res_op.get() {
-                                    if matches!(
-                                        res.Status(),
-                                        Ok(DeviceUnpairingResultStatus::Unpaired)
-                                            | Ok(DeviceUnpairingResultStatus::AlreadyUnpaired)
-                                    ) {
-                                        any_unpaired = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let _ = device.Close();
-            }
-        }
-
-        any_unpaired
+        let _ = device.Close();
+        ok
     }
 
     pub fn unpair_device(mac_str: &str) -> Result<(), String> {
@@ -295,31 +234,31 @@ mod platform {
 
         // 1. Disconnect active audio/baseband link first so driver handles don't block removal.
         let _ = disconnect_device(mac_str);
-        std::thread::sleep(Duration::from_millis(180));
+        std::thread::sleep(Duration::from_millis(120));
 
-        // 2. Unpair matching WinRT Association Endpoints (Classic + BLE twin records).
-        let aep_unpaired = unpair_matching_aeps(mac);
-
-        // 3. Remove from Windows Classic Bluetooth stack & BTHPORT via Win32 BluetoothRemoveDevice.
+        // 2. Directly remove from Windows Classic Bluetooth stack via Win32 BluetoothRemoveDevice.
+        //    Fast (<300ms) and avoids the Windows 11 WinRT AEP FindAllAsync hang.
         let bth_addr = BLUETOOTH_ADDRESS {
             Anonymous: BLUETOOTH_ADDRESS_0 { ullLong: mac },
         };
         let mut win32_err = unsafe { BluetoothRemoveDevice(&bth_addr) };
         if win32_err != ERROR_SUCCESS.0 && win32_err != ERROR_NOT_FOUND.0 {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(220));
             win32_err = unsafe { BluetoothRemoveDevice(&bth_addr) };
         }
 
         if win32_err == ERROR_SUCCESS.0 || win32_err == ERROR_NOT_FOUND.0 {
-            Ok(())
-        } else if aep_unpaired {
-            // WinRT AEP unpair succeeded; allow caller polling to verify removal.
-            Ok(())
-        } else {
-            Err(format!(
-                "移除蓝牙设备失败 (错误码 {win32_err})，请确认蓝牙已开启或在系统蓝牙设置中移除"
-            ))
+            return Ok(());
         }
+
+        // 3. Fallback to single-device WinRT unpair if Win32 removal returned an error.
+        if unpair_via_winrt_fallback(mac) {
+            return Ok(());
+        }
+
+        Err(format!(
+            "移除蓝牙设备失败 (错误码 {win32_err})，请确认蓝牙已开启或在系统蓝牙设置中移除"
+        ))
     }
 
     #[derive(Debug, Clone)]

@@ -85,7 +85,10 @@ export function PanelView() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Device management states
-  const [busyMac, setBusyMac] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<{
+    mac: string;
+    kind: "connect" | "unpair";
+  } | null>(null);
   const [confirmUnpairMac, setConfirmUnpairMac] = useState<string | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -206,7 +209,7 @@ export function PanelView() {
   }
 
   async function handleToggleConnection(device: PairedAppleDevice) {
-    setBusyMac(device.mac);
+    setBusyAction({ mac: device.mac, kind: "connect" });
     setConfirmUnpairMac(null);
     setFeedback(null);
     try {
@@ -225,7 +228,7 @@ export function PanelView() {
     } catch (err) {
       setFeedback({ text: toErrorMessage(err), isError: true });
     } finally {
-      setBusyMac(null);
+      setBusyAction(null);
     }
   }
 
@@ -234,7 +237,7 @@ export function PanelView() {
       setConfirmUnpairMac(device.mac);
       return;
     }
-    setBusyMac(device.mac);
+    setBusyAction({ mac: device.mac, kind: "unpair" });
     setConfirmUnpairMac(null);
     setFeedback(null);
     try {
@@ -254,7 +257,7 @@ export function PanelView() {
     } catch (err) {
       setFeedback({ text: toErrorMessage(err), isError: true });
     } finally {
-      setBusyMac(null);
+      setBusyAction(null);
     }
   }
 
@@ -488,7 +491,10 @@ export function PanelView() {
                               <Button
                                 variant="glass"
                                 size="sm"
-                                loading={busyMac === activePaired.mac}
+                                loading={
+                                  busyAction?.mac === activePaired.mac &&
+                                  busyAction.kind === "connect"
+                                }
                                 onClick={() => void handleToggleConnection(activePaired)}
                               >
                                 {activePaired.connected ? "断开" : "连接"}
@@ -561,7 +567,10 @@ export function PanelView() {
                               <Button
                                 variant="glass"
                                 size="sm"
-                                loading={busyMac === connectedPaired.mac}
+                                loading={
+                                  busyAction?.mac === connectedPaired.mac &&
+                                  busyAction.kind === "connect"
+                                }
                                 onClick={() => void handleToggleConnection(connectedPaired)}
                               >
                                 断开
@@ -617,7 +626,10 @@ export function PanelView() {
                               <Button
                                 variant="filled"
                                 size="sm"
-                                loading={busyMac === primaryPaired.mac}
+                                loading={
+                                  busyAction?.mac === primaryPaired.mac &&
+                                  busyAction.kind === "connect"
+                                }
                                 onClick={() => void handleToggleConnection(primaryPaired)}
                               >
                                 尝试连接
@@ -662,7 +674,12 @@ export function PanelView() {
                       {pairedDevices.length > 0 ? (
                         <div className="device-list">
                           {pairedDevices.map((dev) => {
-                            const isBusy = busyMac === dev.mac;
+                            const isConnecting =
+                              busyAction?.mac === dev.mac &&
+                              busyAction.kind === "connect";
+                            const isUnpairing =
+                              busyAction?.mac === dev.mac &&
+                              busyAction.kind === "unpair";
                             const isConfirming = confirmUnpairMac === dev.mac;
                             return (
                               <div key={dev.mac} className="device-row">
@@ -686,8 +703,8 @@ export function PanelView() {
                                   <Button
                                     variant={dev.connected ? "glass" : "filled"}
                                     size="sm"
-                                    loading={isBusy}
-                                    disabled={busyMac !== null && !isBusy}
+                                    loading={isConnecting}
+                                    disabled={busyAction !== null && !isConnecting}
                                     onClick={() => void handleToggleConnection(dev)}
                                   >
                                     {dev.connected ? "断开" : "连接"}
@@ -698,7 +715,7 @@ export function PanelView() {
                                       variant="glass"
                                       size="sm"
                                       destructive
-                                      disabled={busyMac !== null}
+                                      disabled={busyAction !== null}
                                       onClick={() => void handleUnpair(dev)}
                                     >
                                       确认移除
@@ -709,7 +726,8 @@ export function PanelView() {
                                       size="sm"
                                       icon={<Trash2 size={12} />}
                                       aria-label={`移除 ${dev.name}`}
-                                      disabled={busyMac !== null}
+                                      loading={isUnpairing}
+                                      disabled={busyAction !== null && !isUnpairing}
                                       onClick={() => void handleUnpair(dev)}
                                     />
                                   )}
