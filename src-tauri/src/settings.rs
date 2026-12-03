@@ -5,9 +5,12 @@ use crate::models::AppSettings;
 
 pub fn load_settings(path: &Path) -> AppSettings {
     match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str::<AppSettings>(&raw)
-            .map(AppSettings::sanitized)
-            .unwrap_or_default(),
+        Ok(raw) => {
+            let trimmed = raw.trim_start_matches('\u{feff}');
+            serde_json::from_str::<AppSettings>(trimmed)
+                .map(AppSettings::sanitized)
+                .unwrap_or_default()
+        }
         Err(_) => AppSettings::default(),
     }
 }
@@ -61,6 +64,21 @@ mod tests {
         save_settings(&temp_path, &initial).expect("save succeeds");
         let loaded = load_settings(&temp_path);
         assert_eq!(loaded, initial);
+
+        let _ = fs::remove_file(&temp_path);
+    }
+
+    #[test]
+    fn loads_settings_with_utf8_bom() {
+        let temp_path = std::env::temp_dir().join("podspal_settings_bom_test.json");
+        let _ = fs::remove_file(&temp_path);
+
+        let json_with_bom = "\u{feff}{\"popupPosition\":\"bottom-right\",\"popupDurationSecs\":6,\"rssiThreshold\":-65,\"cooldownSecs\":15,\"lockedModelId\":null,\"launchAtStartup\":false}";
+        fs::write(&temp_path, json_with_bom).expect("write bom file");
+
+        let loaded = load_settings(&temp_path);
+        assert_eq!(loaded.popup_position, PopupPosition::BottomRight);
+        assert_eq!(loaded.popup_duration_secs, 6);
 
         let _ = fs::remove_file(&temp_path);
     }

@@ -88,7 +88,36 @@ pub fn position_popup(window: &WebviewWindow, position: PopupPosition) {
     let clamped_x = x.clamp(work_x + 8, (work_x + work_w - w - 8).max(work_x + 8));
     let clamped_y = y.clamp(work_y + 8, (work_y + work_h - h - 8).max(work_y + 8));
 
-    let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+    move_window_sync(window, clamped_x, clamped_y);
+}
+
+#[cfg(target_os = "windows")]
+fn move_window_sync(window: &WebviewWindow, x: i32, y: i32) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(hwnd.0),
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        return;
+    }
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+#[cfg(not(target_os = "windows"))]
+fn move_window_sync(window: &WebviewWindow, x: i32, y: i32) {
+    let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
 pub fn position_panel(window: &WebviewWindow) {
@@ -113,16 +142,19 @@ pub fn position_panel(window: &WebviewWindow) {
     let x = (work_x + work_w - w - margin).max(work_x + 8);
     let y = (work_y + work_h - h - margin).max(work_y + 8);
 
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    move_window_sync(window, x, y);
 }
 
 pub fn show_popup_no_activate(app: &AppHandle, position: PopupPosition) {
-    hide_panel(app);
-    let Some(window) = app.get_webview_window(POPUP_LABEL) else {
-        return;
-    };
-    position_popup(&window, position);
-    let _ = window.show();
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        hide_panel(&app_handle);
+        let Some(window) = app_handle.get_webview_window(POPUP_LABEL) else {
+            return;
+        };
+        position_popup(&window, position);
+        let _ = window.show();
+    });
 }
 
 pub fn hide_popup(app: &AppHandle) {

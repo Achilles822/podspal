@@ -22,8 +22,8 @@ use crate::models::{AdapterStatus, AppSettings, ParsedApplePacket, PodsSnapshot}
 use crate::settings::{load_settings, save_settings};
 use crate::state::tracker::DeviceTracker;
 use crate::window::manager::{
-    configure_glass_window, hide_panel, hide_popup, show_panel, show_popup_no_activate,
-    toggle_panel, PANEL_LABEL, POPUP_LABEL,
+    configure_glass_window, hide_panel, hide_popup, position_panel, position_popup, show_panel,
+    show_popup_no_activate, toggle_panel, PANEL_LABEL, POPUP_LABEL,
 };
 
 const TRAY_ID: &str = "main-tray";
@@ -284,6 +284,10 @@ fn update_settings(
 
     save_settings(&state.settings_path, &clean)?;
 
+    if let Some(popup) = app.get_webview_window(POPUP_LABEL) {
+        position_popup(&popup, clean.popup_position);
+    }
+
     if autostart_changed {
         sync_autostart(&app, clean.launch_at_startup);
     }
@@ -405,6 +409,7 @@ pub fn run() {
             let settings_path = config_dir.join("settings.json");
             let loaded_settings = load_settings(&settings_path);
             let initial_autostart = loaded_settings.launch_at_startup;
+            let initial_popup_pos = loaded_settings.popup_position;
             let initial_paired = load_paired_apple_devices();
 
             app.manage(AppState {
@@ -420,9 +425,11 @@ pub fn run() {
             let handle = app.handle();
             if let Some(popup) = app.get_webview_window(POPUP_LABEL) {
                 configure_glass_window(&popup, true);
+                position_popup(&popup, initial_popup_pos);
             }
             if let Some(panel) = app.get_webview_window(PANEL_LABEL) {
                 configure_glass_window(&panel, false);
+                position_panel(&panel);
                 let panel_app = handle.clone();
                 panel.on_window_event(move |event| {
                     if let WindowEvent::Focused(false) = event {
