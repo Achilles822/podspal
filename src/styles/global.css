@@ -353,23 +353,20 @@ body,
   white-space: nowrap;
 }
 
-/* Strictly eliminate horizontal scrollbars (including Glisse SegmentedControl lens negative margin) */
+/* Strictly hide scrollbars (mouse wheel still scrolls when content exceeds max-height) */
 .panel-scroll {
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 .panel-scroll::-webkit-scrollbar {
-  width: 4px;
+  display: none;
+  width: 0;
   height: 0;
-}
-
-.panel-scroll::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(128, 128, 140, 0.24);
 }
 
 .panel-measure {
@@ -377,7 +374,6 @@ body,
   flex-direction: column;
   gap: 10px;
   width: 100%;
-  overflow-x: hidden;
 }
 
 /* Liquid glass page transition */
