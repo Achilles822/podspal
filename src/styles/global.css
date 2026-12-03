@@ -150,6 +150,13 @@ body,
   min-width: 0;
 }
 
+.popup-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .live-dot {
   width: 7px;
   height: 7px;

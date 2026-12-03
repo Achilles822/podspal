@@ -2,22 +2,32 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { PopupCard } from "../components/PopupCard";
 import {
+  connectBluetoothDevice,
+  disconnectBluetoothDevice,
   dismissPopup,
   EVENTS,
+  getPairedDevices,
   getSettings,
   getSnapshot,
   subscribeEvent,
 } from "../lib/tauri";
-import { DEFAULT_SETTINGS, type PodsSnapshot } from "../types/pods";
+import {
+  DEFAULT_SETTINGS,
+  type PairedAppleDevice,
+  type PodsSnapshot,
+} from "../types/pods";
 
 const TICK_MS = 100;
 
 export function PopupView() {
   const [snapshot, setSnapshot] = useState<PodsSnapshot | null>(null);
+  const [pairedDevices, setPairedDevices] = useState<PairedAppleDevice[]>([]);
+  const [connectionBusy, setConnectionBusy] = useState(false);
   const [durationMs, setDurationMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [remainingMs, setRemainingMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [renderKey, setRenderKey] = useState(0);
   const pausedRef = useRef(false);
+  const busyRef = useRef(false);
   const dismissedRef = useRef(false);
 
   const handleDismiss = useCallback(() => {
@@ -38,12 +48,14 @@ export function PopupView() {
     let mounted = true;
 
     async function bootstrap() {
-      const [initialSnap, settings] = await Promise.all([
+      const [initialSnap, paired, settings] = await Promise.all([
         getSnapshot(),
+        getPairedDevices(),
         getSettings(),
       ]);
       if (!mounted) return;
       if (initialSnap) setSnapshot(initialSnap);
+      setPairedDevices(paired);
       const total = settings.popupDurationSecs * 1000;
       setDurationMs(total);
       setRemainingMs(total);
@@ -59,9 +71,17 @@ export function PopupView() {
       }
     }).then((fn) => unlisteners.push(fn));
 
+    subscribeEvent<PairedAppleDevice[]>(EVENTS.PAIRED_UPDATED, (list) => {
+      setPairedDevices(list);
+    }).then((fn) => unlisteners.push(fn));
+
     subscribeEvent<PodsSnapshot>(EVENTS.POPUP_TRIGGER, async (next) => {
       setSnapshot(next);
-      const latestSettings = await getSettings();
+      const [latestSettings, latestPaired] = await Promise.all([
+        getSettings(),
+        getPairedDevices(),
+      ]);
+      setPairedDevices(latestPaired);
       resetCountdown(latestSettings.popupDurationSecs * 1000);
     }).then((fn) => unlisteners.push(fn));
 
@@ -75,7 +95,7 @@ export function PopupView() {
     if (!snapshot) return;
 
     const timer = window.setInterval(() => {
-      if (pausedRef.current || dismissedRef.current) return;
+      if (pausedRef.current || busyRef.current || dismissedRef.current) return;
       setRemainingMs((prev) => {
         const next = prev - TICK_MS;
         if (next <= 0) {
@@ -93,11 +113,39 @@ export function PopupView() {
     return null;
   }
 
+  const matchedDevice =
+    pairedDevices.find((d) => d.modelId === snapshot.modelId && d.connected) ??
+    pairedDevices.find((d) => d.modelId === snapshot.modelId) ??
+    null;
+
+  async function handleToggleConnect() {
+    if (!matchedDevice || busyRef.current) return;
+    busyRef.current = true;
+    setConnectionBusy(true);
+    try {
+      const updated = matchedDevice.connected
+        ? await disconnectBluetoothDevice(matchedDevice.mac)
+        : await connectBluetoothDevice(matchedDevice.mac);
+      setPairedDevices(updated);
+      // Give the user a moment to see the updated connected state before fading out
+      setRemainingMs((prev) => Math.max(prev, 2500));
+    } catch {
+      // Keep popup visible briefly if connection attempt fails
+      setRemainingMs((prev) => Math.max(prev, 2500));
+    } finally {
+      busyRef.current = false;
+      setConnectionBusy(false);
+    }
+  }
+
   return (
     <div key={renderKey} className="popup-root">
       <PopupCard
         snapshot={snapshot}
         progressRatio={durationMs > 0 ? remainingMs / durationMs : 0}
+        connected={matchedDevice?.connected ?? false}
+        connectionBusy={connectionBusy}
+        onToggleConnect={matchedDevice ? () => void handleToggleConnect() : undefined}
         onDismiss={handleDismiss}
         onMouseEnter={() => {
           pausedRef.current = true;

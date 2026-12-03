@@ -8,6 +8,9 @@ import { HeadphoneArtwork } from "./HeadphoneArtwork";
 interface PopupCardProps {
   snapshot: PodsSnapshot;
   progressRatio?: number;
+  connected?: boolean;
+  connectionBusy?: boolean;
+  onToggleConnect?: () => void;
   onDismiss?: () => void;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
@@ -16,6 +19,9 @@ interface PopupCardProps {
 export function PopupCard({
   snapshot,
   progressRatio,
+  connected = false,
+  connectionBusy = false,
+  onToggleConnect,
   onDismiss,
   onMouseEnter,
   onMouseLeave,
@@ -41,15 +47,27 @@ export function PopupCard({
                 <span className={`live-dot ${snapshot.isLive ? "" : "stale"}`} />
                 <span className="popup-title">{snapshot.modelName}</span>
               </div>
-              {onDismiss && (
-                <Button
-                  variant="glass"
-                  size="sm"
-                  icon={<X size={13} />}
-                  aria-label="关闭弹窗"
-                  onClick={onDismiss}
-                />
-              )}
+              <div className="popup-header-actions">
+                {onToggleConnect && (
+                  <Button
+                    variant={connected ? "glass" : "filled"}
+                    size="sm"
+                    loading={connectionBusy}
+                    onClick={onToggleConnect}
+                  >
+                    {connected ? "断开" : "连接"}
+                  </Button>
+                )}
+                {onDismiss && (
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    icon={<X size={13} />}
+                    aria-label="关闭弹窗"
+                    onClick={onDismiss}
+                  />
+                )}
+              </div>
             </div>
 
             <div className="artwork-stage">

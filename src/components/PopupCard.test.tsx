@@ -21,12 +21,15 @@ const sampleAirPodsPro: PodsSnapshot = {
 };
 
 describe("PopupCard", () => {
-  it("renders model name, three battery capsules, and dismiss button", () => {
+  it("renders model name, three battery capsules, connect button, and dismiss button", () => {
     const onDismiss = vi.fn();
+    const onToggleConnect = vi.fn();
     render(
       <PopupCard
         snapshot={sampleAirPodsPro}
         progressRatio={0.6}
+        connected={false}
+        onToggleConnect={onToggleConnect}
         onDismiss={onDismiss}
       />
     );
@@ -36,8 +39,25 @@ describe("PopupCard", () => {
     expect(screen.getByText("20%")).toBeInTheDocument();
     expect(screen.getByText("80%")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+    expect(onToggleConnect).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches action button label to 断开 when already connected", () => {
+    const onToggleConnect = vi.fn();
+    render(
+      <PopupCard
+        snapshot={sampleAirPodsPro}
+        connected={true}
+        onToggleConnect={onToggleConnect}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "断开" }));
+    expect(onToggleConnect).toHaveBeenCalledTimes(1);
   });
 
   it("renders single battery capsule for AirPods Max", () => {
