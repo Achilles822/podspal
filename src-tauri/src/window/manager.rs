@@ -148,7 +148,12 @@ pub fn position_panel(window: &WebviewWindow) {
 pub fn show_popup_no_activate(app: &AppHandle, position: PopupPosition) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        hide_panel(&app_handle);
+        // Never hijack or close the main panel while the user is actively interacting with it.
+        if let Some(panel) = app_handle.get_webview_window(PANEL_LABEL) {
+            if panel.is_visible().unwrap_or(false) {
+                return;
+            }
+        }
         let Some(window) = app_handle.get_webview_window(POPUP_LABEL) else {
             return;
         };

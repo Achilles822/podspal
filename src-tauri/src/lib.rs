@@ -41,6 +41,26 @@ pub struct AppState {
     pub paired_devices: Mutex<Vec<PairedAppleDevice>>,
     pub watcher: Mutex<Option<BleWatcherHandle>>,
     pub last_panel_blur_ms: AtomicU64,
+    pub suppress_panel_blur_until_ms: AtomicU64,
+}
+
+fn suppress_panel_blur(app: &AppHandle, duration_ms: u64) {
+    let state = app.state::<AppState>();
+    let until = now_ms().saturating_add(duration_ms);
+    state
+        .suppress_panel_blur_until_ms
+        .store(until, Ordering::SeqCst);
+}
+
+fn refocus_panel_if_visible(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(panel) = app_handle.get_webview_window(PANEL_LABEL) {
+            if panel.is_visible().unwrap_or(false) {
+                let _ = panel.set_focus();
+            }
+        }
+    });
 }
 
 fn now_ms() -> u64 {
@@ -347,15 +367,37 @@ async fn connect_bluetooth_device(
     app: AppHandle,
     mac: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
-    tauri::async_runtime::spawn_blocking(move || control::connect_device(&mac))
+    suppress_panel_blur(&app, 10_000);
+    let target_mac = mac.to_ascii_uppercase();
+    let connect_res = tauri::async_runtime::spawn_blocking(move || control::connect_device(&mac))
         .await
-        .map_err(|e| format!("连接任务异常: {e}"))??;
+        .map_err(|e| format!("连接任务异常: {e}"))?;
 
-    tokio::time::sleep(Duration::from_millis(650)).await;
-    let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
-        .await
-        .map_err(|e| format!("刷新设备状态失败: {e}"))
+    if let Err(err) = connect_res {
+        suppress_panel_blur(&app, 1_200);
+        refocus_panel_if_visible(&app);
+        return Err(err);
+    }
+
+    let mut latest = Vec::new();
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let app_clone = app.clone();
+        latest =
+            tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+                .await
+                .map_err(|e| format!("刷新设备状态失败: {e}"))?;
+        if latest
+            .iter()
+            .any(|d| d.mac.eq_ignore_ascii_case(&target_mac) && d.connected)
+        {
+            break;
+        }
+    }
+
+    suppress_panel_blur(&app, 1_500);
+    refocus_panel_if_visible(&app);
+    Ok(latest)
 }
 
 #[tauri::command]
@@ -363,15 +405,45 @@ async fn disconnect_bluetooth_device(
     app: AppHandle,
     mac: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
-    tauri::async_runtime::spawn_blocking(move || control::disconnect_device(&mac))
-        .await
-        .map_err(|e| format!("断开任务异常: {e}"))??;
+    suppress_panel_blur(&app, 10_000);
+    {
+        let state = app.state::<AppState>();
+        if let Ok(mut tracker) = state.tracker.lock() {
+            tracker.record_manual_disconnect(now_ms());
+        };
+    }
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
-        .await
-        .map_err(|e| format!("刷新设备状态失败: {e}"))
+    let target_mac = mac.to_ascii_uppercase();
+    let disconnect_res =
+        tauri::async_runtime::spawn_blocking(move || control::disconnect_device(&mac))
+            .await
+            .map_err(|e| format!("断开任务异常: {e}"))?;
+
+    if let Err(err) = disconnect_res {
+        suppress_panel_blur(&app, 1_200);
+        refocus_panel_if_visible(&app);
+        return Err(err);
+    }
+
+    let mut latest = Vec::new();
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let app_clone = app.clone();
+        latest =
+            tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+                .await
+                .map_err(|e| format!("刷新设备状态失败: {e}"))?;
+        if latest
+            .iter()
+            .any(|d| d.mac.eq_ignore_ascii_case(&target_mac) && !d.connected)
+        {
+            break;
+        }
+    }
+
+    suppress_panel_blur(&app, 1_500);
+    refocus_panel_if_visible(&app);
+    Ok(latest)
 }
 
 #[tauri::command]
@@ -379,15 +451,27 @@ async fn unpair_bluetooth_device(
     app: AppHandle,
     mac: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
-    tauri::async_runtime::spawn_blocking(move || control::unpair_device(&mac))
+    suppress_panel_blur(&app, 10_000);
+    let unpair_res = tauri::async_runtime::spawn_blocking(move || control::unpair_device(&mac))
         .await
-        .map_err(|e| format!("取消配对任务异常: {e}"))??;
+        .map_err(|e| format!("取消配对任务异常: {e}"))?;
+
+    if let Err(err) = unpair_res {
+        suppress_panel_blur(&app, 1_200);
+        refocus_panel_if_visible(&app);
+        return Err(err);
+    }
 
     tokio::time::sleep(Duration::from_millis(500)).await;
     let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
-        .await
-        .map_err(|e| format!("刷新设备状态失败: {e}"))
+    let latest =
+        tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+            .await
+            .map_err(|e| format!("刷新设备状态失败: {e}"))?;
+
+    suppress_panel_blur(&app, 1_500);
+    refocus_panel_if_visible(&app);
+    Ok(latest)
 }
 
 #[tauri::command]
@@ -402,15 +486,27 @@ async fn pair_bluetooth_device(
     app: AppHandle,
     device_id: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
-    tauri::async_runtime::spawn_blocking(move || control::pair_device(&device_id))
+    suppress_panel_blur(&app, 15_000);
+    let pair_res = tauri::async_runtime::spawn_blocking(move || control::pair_device(&device_id))
         .await
-        .map_err(|e| format!("配对任务异常: {e}"))??;
+        .map_err(|e| format!("配对任务异常: {e}"))?;
+
+    if let Err(err) = pair_res {
+        suppress_panel_blur(&app, 1_200);
+        refocus_panel_if_visible(&app);
+        return Err(err);
+    }
 
     tokio::time::sleep(Duration::from_millis(800)).await;
     let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
-        .await
-        .map_err(|e| format!("刷新已配对列表失败: {e}"))
+    let latest =
+        tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+            .await
+            .map_err(|e| format!("刷新已配对列表失败: {e}"))?;
+
+    suppress_panel_blur(&app, 1_500);
+    refocus_panel_if_visible(&app);
+    Ok(latest)
 }
 
 #[tauri::command]
@@ -449,6 +545,7 @@ pub fn run() {
                 paired_devices: Mutex::new(initial_paired),
                 watcher: Mutex::new(None),
                 last_panel_blur_ms: AtomicU64::new(0),
+                suppress_panel_blur_until_ms: AtomicU64::new(0),
             });
 
             let handle = app.handle();
@@ -463,7 +560,13 @@ pub fn run() {
                 panel.on_window_event(move |event| {
                     if let WindowEvent::Focused(false) = event {
                         let state = panel_app.state::<AppState>();
-                        state.last_panel_blur_ms.store(now_ms(), Ordering::SeqCst);
+                        let now = now_ms();
+                        let suppress_until =
+                            state.suppress_panel_blur_until_ms.load(Ordering::SeqCst);
+                        if now < suppress_until {
+                            return;
+                        }
+                        state.last_panel_blur_ms.store(now, Ordering::SeqCst);
                         hide_panel(&panel_app);
                     }
                 });

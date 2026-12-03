@@ -169,6 +169,12 @@ export function PanelView() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
   async function patchSettings(partial: Partial<AppSettings>) {
     const optimistic: AppSettings = { ...settings, ...partial };
     setSettings(optimistic);
@@ -194,10 +200,13 @@ export function PanelView() {
         ? await disconnectBluetoothDevice(device.mac)
         : await connectBluetoothDevice(device.mac);
       setPairedDevices(updated);
+      const after = updated.find((d) => d.mac === device.mac);
       setFeedback({
         text: device.connected
           ? `已断开「${device.name}」`
-          : `已向「${device.name}」发起连接`,
+          : after?.connected
+            ? `已连接「${device.name}」`
+            : `已向「${device.name}」发起连接`,
       });
     } catch (err) {
       setFeedback({ text: toErrorMessage(err), isError: true });
@@ -297,8 +306,9 @@ export function PanelView() {
   return (
     <div
       className="panel-viewport"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         // Clicking the transparent area above the morphed card dismisses the panel cleanly
+        // without accidentally triggering when card height morphs between mousedown & mouseup.
         if (e.target === e.currentTarget) {
           void hidePanelWindow();
         }
@@ -595,7 +605,7 @@ export function PanelView() {
                                     variant={dev.connected ? "glass" : "filled"}
                                     size="sm"
                                     loading={isBusy}
-                                    disabled={busyMac !== null}
+                                    disabled={busyMac !== null && !isBusy}
                                     onClick={() => void handleToggleConnection(dev)}
                                   >
                                     {dev.connected ? "断开" : "连接"}

@@ -342,6 +342,12 @@ impl DeviceTracker {
         })
     }
 
+    /// Records an explicit user-triggered disconnect so a nearby open-case BLE packet
+    /// does not immediately trigger a surprise popup right after disconnecting.
+    pub fn record_manual_disconnect(&mut self, now_ms: u64) {
+        self.last_popup_ms = Some(now_ms);
+    }
+
     /// Clears the active snapshot once `STALE_TIMEOUT_MS` elapses without packets.
     /// Returns `true` only on the transition from active -> empty so callers emit once.
     pub fn expire_stale(&mut self, now_ms: u64) -> bool {
