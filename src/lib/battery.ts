@@ -1,4 +1,4 @@
-import type { BatteryReading, PodsSnapshot } from "../types/pods";
+import type { AppLanguage, BatteryReading, PodsSnapshot } from "../types/pods";
 
 export type BatteryTone = "normal" | "charging" | "low" | "unavailable";
 
@@ -36,14 +36,33 @@ export function getBatteryRingColor(tone: BatteryTone): string {
   }
 }
 
-export function formatRssiLabel(rssi: number): string {
+export function formatRssiLabel(
+  rssi: number,
+  language: AppLanguage = "zh-CN"
+): string {
+  if (language === "en") {
+    if (rssi >= -55) return `Very close (${rssi} dBm)`;
+    if (rssi >= -68) return `Good signal (${rssi} dBm)`;
+    return `Far (${rssi} dBm)`;
+  }
   if (rssi >= -55) return `信号极近 (${rssi} dBm)`;
   if (rssi >= -68) return `信号良好 (${rssi} dBm)`;
   return `信号较远 (${rssi} dBm)`;
 }
 
-export function formatRelativeTime(lastSeenMs: number, nowMs: number): string {
+export function formatRelativeTime(
+  lastSeenMs: number,
+  nowMs: number,
+  language: AppLanguage = "zh-CN"
+): string {
   const diffSec = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
+  if (language === "en") {
+    if (diffSec < 5) return "Just now";
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `${mins}m ago`;
+    return `${Math.floor(mins / 60)}h ago`;
+  }
   if (diffSec < 5) return "刚刚更新";
   if (diffSec < 60) return `${diffSec} 秒前`;
   const mins = Math.floor(diffSec / 60);

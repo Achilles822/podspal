@@ -15,6 +15,7 @@ export const EVENTS = {
   POPUP_TRIGGER: "pods://popup-trigger",
   ADAPTER_STATUS: "pods://adapter-status",
   PAIRED_UPDATED: "pods://paired-updated",
+  SETTINGS_UPDATED: "pods://settings-updated",
 } as const;
 
 export function isTauriRuntime(): boolean {

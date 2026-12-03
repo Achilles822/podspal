@@ -32,6 +32,8 @@ export interface PodsSnapshot {
 
 export type PopupPosition = "bottom-center" | "bottom-right";
 
+export type AppLanguage = "zh-CN" | "en";
+
 export interface AppSettings {
   popupPosition: PopupPosition;
   popupDurationSecs: number;
@@ -39,6 +41,7 @@ export interface AppSettings {
   cooldownSecs: number;
   lockedModelId: number | null;
   launchAtStartup: boolean;
+  language: AppLanguage;
 }
 
 export interface PairedAppleDevice {
@@ -70,4 +73,5 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cooldownSecs: 15,
   lockedModelId: null,
   launchAtStartup: false,
+  language: "zh-CN",
 };

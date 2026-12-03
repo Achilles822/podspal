@@ -18,7 +18,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::ble::control;
 use crate::ble::paired::{load_paired_apple_devices, DiscoveredDevice, PairedAppleDevice};
 use crate::ble::watcher::BleWatcherHandle;
-use crate::models::{AdapterStatus, AppSettings, ParsedApplePacket, PodsSnapshot};
+use crate::models::{AdapterStatus, AppLanguage, AppSettings, ParsedApplePacket, PodsSnapshot};
 use crate::settings::{load_case_cache, load_settings, save_case_cache, save_settings};
 use crate::state::tracker::{DeviceTracker, GenericSyncOutcome};
 use crate::window::manager::{
@@ -27,11 +27,17 @@ use crate::window::manager::{
 };
 
 const TRAY_ID: &str = "main-tray";
-const DEFAULT_TRAY_TOOLTIP: &str = "PodsPal — 未检测到已配对耳机";
 const EVENT_STATE_UPDATED: &str = "pods://state-updated";
 const EVENT_POPUP_TRIGGER: &str = "pods://popup-trigger";
 const EVENT_ADAPTER_STATUS: &str = "pods://adapter-status";
 const EVENT_PAIRED_UPDATED: &str = "pods://paired-updated";
+const EVENT_SETTINGS_UPDATED: &str = "pods://settings-updated";
+
+struct TrayMenuHandles {
+    open_item: MenuItem<tauri::Wry>,
+    autostart_item: CheckMenuItem<tauri::Wry>,
+    quit_item: MenuItem<tauri::Wry>,
+}
 
 pub struct AppState {
     pub tracker: Mutex<DeviceTracker>,
@@ -41,6 +47,7 @@ pub struct AppState {
     pub adapter_status: Mutex<AdapterStatus>,
     pub paired_devices: Mutex<Vec<PairedAppleDevice>>,
     pub watcher: Mutex<Option<BleWatcherHandle>>,
+    tray_menu: Mutex<Option<TrayMenuHandles>>,
     pub last_panel_blur_ms: AtomicU64,
     pub suppress_panel_blur_until_ms: AtomicU64,
 }
@@ -168,21 +175,62 @@ fn process_packet(app: &AppHandle, ble_addr: u64, packet: ParsedApplePacket, rss
     }
 }
 
+fn tray_labels(lang: AppLanguage) -> (&'static str, &'static str, &'static str, &'static str) {
+    match lang {
+        AppLanguage::ZhCn => (
+            "打开 PodsPal 面板",
+            "开机自动启动",
+            "退出 PodsPal",
+            "PodsPal — 未检测到已配对耳机",
+        ),
+        AppLanguage::En => (
+            "Open PodsPal Panel",
+            "Launch at Startup",
+            "Quit PodsPal",
+            "PodsPal — No paired headphones detected",
+        ),
+    }
+}
+
+fn sync_tray_language(app: &AppHandle, lang: AppLanguage) {
+    let (open_lbl, autostart_lbl, quit_lbl, _) = tray_labels(lang);
+    let state = app.state::<AppState>();
+    if let Ok(guard) = state.tray_menu.lock() {
+        if let Some(handles) = guard.as_ref() {
+            let _ = handles.open_item.set_text(open_lbl);
+            let _ = handles.autostart_item.set_text(autostart_lbl);
+            let _ = handles.quit_item.set_text(quit_lbl);
+        }
+    };
+    let snap = state.tracker.lock().ok().and_then(|t| t.snapshot(now_ms()));
+    update_tray_tooltip(app, snap.as_ref());
+}
+
 fn update_tray_tooltip(app: &AppHandle, snapshot: Option<&PodsSnapshot>) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let state = app.state::<AppState>();
+        let lang = state
+            .settings
+            .lock()
+            .map(|s| s.language)
+            .unwrap_or_default();
+        let (_, _, _, empty_tip) = tray_labels(lang);
         let text = if let Some(snap) = snapshot {
             snap.tray_summary()
         } else {
-            let state = app.state::<AppState>();
+            let connected_word = match lang {
+                AppLanguage::ZhCn => "已连接",
+                AppLanguage::En => "Connected",
+            };
             let connected_name = state.paired_devices.lock().ok().and_then(|list| {
                 list.iter()
                     .find(|d| d.connected)
                     .map(|d| match d.battery_level {
                         Some(pct) => format!("PodsPal — {} · {pct}%", d.name),
-                        None => format!("PodsPal — {} · 已连接", d.name),
+                        None => format!("PodsPal — {} · {connected_word}", d.name),
                     })
             });
-            connected_name.unwrap_or_else(|| DEFAULT_TRAY_TOOLTIP.to_string())
+            connected_name.unwrap_or_else(|| empty_tip.to_string())
         };
         let _ = tray.set_tooltip(Some(&text));
     }
@@ -334,24 +382,40 @@ fn sync_autostart(app: &AppHandle, enabled: bool) {
     };
 }
 
-fn setup_tray(app: &AppHandle, initial_autostart: bool) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open_panel", "打开 PodsPal 面板", true, None::<&str>)?;
+fn setup_tray(
+    app: &AppHandle,
+    initial_autostart: bool,
+    initial_lang: AppLanguage,
+) -> tauri::Result<()> {
+    let (open_lbl, autostart_lbl, quit_lbl, empty_tip) = tray_labels(initial_lang);
+    let open_item = MenuItem::with_id(app, "open_panel", open_lbl, true, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
         "toggle_autostart",
-        "开机自动启动",
+        autostart_lbl,
         true,
         initial_autostart,
         None::<&str>,
     )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 PodsPal", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", quit_lbl, true, None::<&str>)?;
 
     let menu = Menu::with_items(app, &[&open_item, &autostart_item, &sep, &quit_item])?;
 
+    {
+        let state = app.state::<AppState>();
+        if let Ok(mut guard) = state.tray_menu.lock() {
+            *guard = Some(TrayMenuHandles {
+                open_item: open_item.clone(),
+                autostart_item: autostart_item.clone(),
+                quit_item: quit_item.clone(),
+            });
+        };
+    }
+
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip(DEFAULT_TRAY_TOOLTIP)
+        .tooltip(empty_tip)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_panel" => show_panel(app),
@@ -436,17 +500,19 @@ fn update_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let clean = settings.sanitized();
-    let autostart_changed = {
+    let (autostart_changed, lang_changed) = {
         let mut guard = state
             .settings
             .lock()
             .map_err(|_| "failed to lock settings".to_string())?;
         let autostart_changed = guard.launch_at_startup != clean.launch_at_startup;
+        let lang_changed = guard.language != clean.language;
         *guard = clean.clone();
-        autostart_changed
+        (autostart_changed, lang_changed)
     };
 
     save_settings(&state.settings_path, &clean)?;
+    let _ = app.emit(EVENT_SETTINGS_UPDATED, &clean);
 
     if let Some(popup) = app.get_webview_window(POPUP_LABEL) {
         position_popup(&popup, clean.popup_position);
@@ -454,6 +520,10 @@ fn update_settings(
 
     if autostart_changed {
         sync_autostart(&app, clean.launch_at_startup);
+    }
+
+    if lang_changed {
+        sync_tray_language(&app, clean.language);
     }
 
     Ok(clean)
@@ -720,6 +790,7 @@ pub fn run() {
             let loaded_settings = load_settings(&settings_path);
             let initial_autostart = loaded_settings.launch_at_startup;
             let initial_popup_pos = loaded_settings.popup_position;
+            let initial_lang = loaded_settings.language;
             let initial_paired = load_paired_apple_devices();
             let startup_now = now_ms();
             let loaded_case_cache = load_case_cache(&case_cache_path, startup_now);
@@ -735,6 +806,7 @@ pub fn run() {
                 adapter_status: Mutex::new(AdapterStatus::Unavailable),
                 paired_devices: Mutex::new(initial_paired),
                 watcher: Mutex::new(None),
+                tray_menu: Mutex::new(None),
                 last_panel_blur_ms: AtomicU64::new(0),
                 suppress_panel_blur_until_ms: AtomicU64::new(0),
             });
@@ -800,7 +872,7 @@ pub fn run() {
                 });
             }
 
-            setup_tray(handle, initial_autostart)?;
+            setup_tray(handle, initial_autostart, initial_lang)?;
             {
                 let state = handle.state::<AppState>();
                 let init_snap = state.tracker.lock().ok().and_then(|t| t.snapshot(now_ms()));

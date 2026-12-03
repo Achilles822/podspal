@@ -9,7 +9,7 @@ const mockConnect = vi.fn(async () => [
   {
     mac: "40B3FA12093A",
     modelId: 0x2420,
-    name: "洋的AirPods Pro",
+    name: "AirPods Pro",
     connected: true,
     isApple: true,
     category: "air-pods-pro",
@@ -20,7 +20,7 @@ const mockDisconnect = vi.fn(async () => [
   {
     mac: "40B3FA12093A",
     modelId: 0x2420,
-    name: "洋的AirPods Pro",
+    name: "AirPods Pro",
     connected: false,
     isApple: true,
     category: "air-pods-pro",
@@ -49,6 +49,7 @@ vi.mock("../lib/tauri", () => ({
     POPUP_TRIGGER: "pods://popup-trigger",
     ADAPTER_STATUS: "pods://adapter-status",
     PAIRED_UPDATED: "pods://paired-updated",
+    SETTINGS_UPDATED: "pods://settings-updated",
   },
   getSnapshot: vi.fn().mockResolvedValue(null),
   getPairedDevices: () => mockGetPaired(),
@@ -60,6 +61,7 @@ vi.mock("../lib/tauri", () => ({
     cooldownSecs: 15,
     lockedModelId: null,
     launchAtStartup: false,
+    language: "zh-CN",
   }),
   updateSettings: (settings: unknown) => mockUpdateSettings(settings),
   connectBluetoothDevice: () => mockConnect(),
@@ -99,7 +101,7 @@ describe("PanelView", () => {
       {
         mac: "40B3FA12093A",
         modelId: 0x2420,
-        name: "洋的AirPods Pro",
+        name: "AirPods Pro",
         connected: false,
         isApple: true,
         category: "air-pods-pro",
@@ -113,7 +115,7 @@ describe("PanelView", () => {
     // Open Device Management via top-right icon
     fireEvent.click(screen.getByRole("button", { name: "设备管理" }));
     expect(await screen.findByText("已配对耳机")).toBeInTheDocument();
-    expect(screen.getByText("洋的AirPods Pro")).toBeInTheDocument();
+    expect(screen.getByText("AirPods Pro")).toBeInTheDocument();
 
     // Connect then disconnect
     fireEvent.click(screen.getByRole("button", { name: "连接" }));
@@ -137,6 +139,16 @@ describe("PanelView", () => {
         expect.objectContaining({ launchAtStartup: true })
       );
     });
+
+    // Switch language to English live in Settings
+    fireEvent.click(screen.getByRole("radio", { name: "English" }));
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ language: "en" })
+      );
+      expect(screen.getByText("Popup & Preferences")).toBeInTheDocument();
+      expect(screen.getByText("Launch at Startup")).toBeInTheDocument();
+    });
   });
 
   it("displays connected headphone card immediately on startup even before first BLE battery frame", async () => {
@@ -144,7 +156,7 @@ describe("PanelView", () => {
       {
         mac: "40B3FA12093A",
         modelId: 0x2420,
-        name: "洋的AirPods Pro",
+        name: "AirPods Pro",
         connected: true,
         isApple: true,
         category: "air-pods-pro",
@@ -153,7 +165,7 @@ describe("PanelView", () => {
     ]);
     render(<PanelView />);
 
-    expect(await screen.findByText("洋的AirPods Pro")).toBeInTheDocument();
+    expect(await screen.findByText("AirPods Pro")).toBeInTheDocument();
     expect(screen.getByText("蓝牙已连接")).toBeInTheDocument();
     expect(screen.queryByText("耳机未在附近")).not.toBeInTheDocument();
   });

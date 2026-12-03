@@ -17,6 +17,7 @@ import { BatteryCapsule } from "../components/BatteryCapsule";
 import { HeadphoneArtwork } from "../components/HeadphoneArtwork";
 import { PodsPalLogo } from "../components/PodsPalLogo";
 import { formatRelativeTime, formatRssiLabel } from "../lib/battery";
+import { getMessages, LANGUAGE_OPTIONS } from "../lib/i18n";
 import {
   connectBluetoothDevice,
   disconnectBluetoothDevice,
@@ -38,6 +39,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   type AdapterStatus,
+  type AppLanguage,
   type AppSettings,
   type DiscoveredDevice,
   type PairedAppleDevice,
@@ -46,17 +48,6 @@ import {
 } from "../types/pods";
 
 type PanelRoute = "home" | "devices" | "settings";
-
-const RSSI_PRESETS = [
-  { value: "-55", label: "近距离" },
-  { value: "-65", label: "标准" },
-  { value: "-75", label: "远距离" },
-];
-
-const POSITION_OPTIONS = [
-  { value: "bottom-center", label: "底部居中" },
-  { value: "bottom-right", label: "右下角" },
-];
 
 // Overhead inside .panel-shell: 2px borders + 28px vertical padding + 28px header + 10px gap
 const SHELL_CHROME_HEIGHT = 68;
@@ -68,10 +59,10 @@ function rssiToPreset(rssi: number): string {
   return "-75";
 }
 
-function toErrorMessage(err: unknown): string {
+function toErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
-  return "操作未能完成，请重试";
+  return fallback;
 }
 
 export function PanelView() {
@@ -130,7 +121,15 @@ export function PanelView() {
     discovered.length,
     feedback,
     adapterStatus.status,
+    settings.language,
   ]);
+
+  const lang: AppLanguage = settings.language ?? DEFAULT_SETTINGS.language;
+  const t = getMessages(lang);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   useEffect(() => {
     let mounted = true;
@@ -146,7 +145,7 @@ export function PanelView() {
       setSnapshot(snap);
       setPairedDevices(paired);
       setAdapterStatus(status);
-      setSettings(loadedSettings);
+      setSettings({ ...DEFAULT_SETTINGS, ...loadedSettings });
     }
 
     bootstrap();
@@ -164,6 +163,10 @@ export function PanelView() {
 
     subscribeEvent<AdapterStatus>(EVENTS.ADAPTER_STATUS, (next) => {
       setAdapterStatus(next);
+    }).then((fn) => unlisteners.push(fn));
+
+    subscribeEvent<AppSettings>(EVENTS.SETTINGS_UPDATED, (next) => {
+      setSettings({ ...DEFAULT_SETTINGS, ...next });
     }).then((fn) => unlisteners.push(fn));
 
     const clock = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -220,13 +223,13 @@ export function PanelView() {
       const after = updated.find((d) => d.mac === device.mac);
       setFeedback({
         text: device.connected
-          ? `已断开「${device.name}」`
+          ? t.feedbackDisconnected(device.name)
           : after?.connected
-            ? `已连接「${device.name}」`
-            : `已向「${device.name}」发起连接`,
+            ? t.feedbackConnected(device.name)
+            : t.feedbackConnecting(device.name),
       });
     } catch (err) {
-      setFeedback({ text: toErrorMessage(err), isError: true });
+      setFeedback({ text: toErrorMessage(err, t.genericError), isError: true });
     } finally {
       setBusyAction(null);
     }
@@ -248,14 +251,14 @@ export function PanelView() {
       );
       if (stillExists) {
         setFeedback({
-          text: `未能从系统完全移除「${device.name}」，可前往系统蓝牙设置手动删除`,
+          text: t.feedbackUnpairIncomplete(device.name),
           isError: true,
         });
       } else {
-        setFeedback({ text: `已移除「${device.name}」配对记录` });
+        setFeedback({ text: t.feedbackUnpaired(device.name) });
       }
     } catch (err) {
-      setFeedback({ text: toErrorMessage(err), isError: true });
+      setFeedback({ text: toErrorMessage(err, t.genericError), isError: true });
     } finally {
       setBusyAction(null);
     }
@@ -269,7 +272,7 @@ export function PanelView() {
       const found = await scanPairableDevices();
       setDiscovered(found);
     } catch (err) {
-      setFeedback({ text: toErrorMessage(err), isError: true });
+      setFeedback({ text: toErrorMessage(err, t.genericError), isError: true });
     } finally {
       setScanning(false);
     }
@@ -283,9 +286,9 @@ export function PanelView() {
       setPairedDevices(updated);
       setPairingOpen(false);
       setDiscovered([]);
-      setFeedback({ text: `已成功配对「${item.name}」` });
+      setFeedback({ text: t.feedbackPaired(item.name) });
     } catch (err) {
-      setFeedback({ text: toErrorMessage(err), isError: true });
+      setFeedback({ text: toErrorMessage(err, t.genericError), isError: true });
     } finally {
       setPairingId(null);
     }
@@ -320,15 +323,30 @@ export function PanelView() {
 
   const statusText =
     adapterStatus.status === "active"
-      ? "蓝牙监听中"
+      ? t.statusActive
       : adapterStatus.status === "bluetooth-off"
-        ? "蓝牙已关闭"
+        ? t.statusBluetoothOff
         : adapterStatus.status === "unavailable"
-          ? "未检测到蓝牙"
-          : "监听异常";
+          ? t.statusUnavailable
+          : t.statusError;
 
   const pageTitle =
-    route === "devices" ? "设备管理" : route === "settings" ? "设置" : "PodsPal";
+    route === "devices"
+      ? t.devicesTitle
+      : route === "settings"
+        ? t.settingsTitle
+        : t.appName;
+
+  const positionOptions = [
+    { value: "bottom-center", label: t.positionBottomCenter },
+    { value: "bottom-right", label: t.positionBottomRight },
+  ];
+
+  const rssiPresets = [
+    { value: "-55", label: t.proximityClose },
+    { value: "-65", label: t.proximityBalanced },
+    { value: "-75", label: t.proximityFar },
+  ];
 
   return (
     <div
@@ -380,7 +398,7 @@ export function PanelView() {
                       variant="glass"
                       size="sm"
                       icon={<ChevronLeft size={14} />}
-                      aria-label="返回"
+                      aria-label={t.back}
                       onClick={() => {
                         setRoute("home");
                         setConfirmUnpairMac(null);
@@ -396,7 +414,7 @@ export function PanelView() {
                   variant={route === "devices" ? "filled" : "glass"}
                   size="sm"
                   icon={<Headphones size={13} />}
-                  aria-label="设备管理"
+                  aria-label={t.devicesTitle}
                   onClick={() => {
                     setRoute((prev) => (prev === "devices" ? "home" : "devices"));
                     setConfirmUnpairMac(null);
@@ -406,7 +424,7 @@ export function PanelView() {
                   variant={route === "settings" ? "filled" : "glass"}
                   size="sm"
                   icon={<Settings size={13} />}
-                  aria-label="设置"
+                  aria-label={t.settingsTitle}
                   onClick={() => {
                     setRoute((prev) => (prev === "settings" ? "home" : "settings"));
                     setConfirmUnpairMac(null);
@@ -416,7 +434,7 @@ export function PanelView() {
                   variant="glass"
                   size="sm"
                   icon={<X size={13} />}
-                  aria-label="收起面板"
+                  aria-label={t.closePanel}
                   onClick={() => void hidePanelWindow()}
                 />
               </div>
@@ -428,16 +446,16 @@ export function PanelView() {
                   <div className="alert-banner">
                     <span>
                       {adapterStatus.status === "bluetooth-off"
-                        ? "请开启 Windows 蓝牙以监听与管理耳机"
+                        ? t.alertBluetoothOff
                         : adapterStatus.status === "error"
                           ? adapterStatus.message
-                          : "未发现可用蓝牙适配器"}
+                          : t.alertUnavailable}
                     </span>
                     <Button
                       variant="glass"
                       size="sm"
                       icon={<RefreshCw size={12} />}
-                      aria-label="重试蓝牙监听"
+                      aria-label={t.retryBluetooth}
                       onClick={() => void handleRetryBluetooth()}
                     />
                   </div>
@@ -450,7 +468,7 @@ export function PanelView() {
                       variant="glass"
                       size="sm"
                       icon={<X size={11} />}
-                      aria-label="关闭提示"
+                      aria-label={t.closeNotice}
                       onClick={() => setFeedback(null)}
                     />
                   </div>
@@ -465,10 +483,8 @@ export function PanelView() {
                           <div className="empty-icon">
                             <Headphones size={21} />
                           </div>
-                          <div className="empty-title">暂未配对耳机</div>
-                          <div className="empty-subtitle">
-                            配对 AirPods、Beats 或其他蓝牙耳机后，连接或开盖即可自动显示液态玻璃电量卡片。
-                          </div>
+                          <div className="empty-title">{t.noPairedTitle}</div>
+                          <div className="empty-subtitle">{t.noPairedSubtitle}</div>
                           <div className="empty-actions">
                             <Button
                               variant="filled"
@@ -476,7 +492,7 @@ export function PanelView() {
                               icon={<Plus size={13} />}
                               onClick={handleGoToPair}
                             >
-                              去配对
+                              {t.goToPair}
                             </Button>
                           </div>
                         </div>
@@ -497,7 +513,7 @@ export function PanelView() {
                                 }
                                 onClick={() => void handleToggleConnection(activePaired)}
                               >
-                                {activePaired.connected ? "断开" : "连接"}
+                                {activePaired.connected ? t.disconnect : t.connect}
                               </Button>
                             )}
                           </div>
@@ -513,28 +529,32 @@ export function PanelView() {
                           {snapshot.isSingleUnit ? (
                             <div className="capsules-grid single">
                               <BatteryCapsule
-                                label="耳机电量"
+                                label={t.headphoneBattery}
                                 badge="🎧"
                                 reading={snapshot.left}
+                                language={lang}
                               />
                             </div>
                           ) : (
                             <div className="capsules-grid">
                               <BatteryCapsule
-                                label="左耳"
+                                label={t.leftEar}
                                 badge="L"
                                 reading={snapshot.left}
+                                language={lang}
                               />
                               <BatteryCapsule
-                                label="右耳"
+                                label={t.rightEar}
                                 badge="R"
                                 reading={snapshot.right}
+                                language={lang}
                               />
                               <BatteryCapsule
-                                label="充电盒"
-                                badge="盒"
+                                label={t.chargingCase}
+                                badge={t.caseBadge}
                                 reading={snapshot.case}
                                 cached={Boolean(snapshot.caseCached)}
+                                language={lang}
                               />
                             </div>
                           )}
@@ -542,10 +562,12 @@ export function PanelView() {
                           <div className="device-meta-line">
                             <span>
                               {snapshot.rssi === 0
-                                ? "蓝牙已连接"
-                                : formatRssiLabel(snapshot.rssi)}
+                                ? t.bluetoothConnected
+                                : formatRssiLabel(snapshot.rssi, lang)}
                             </span>
-                            <span>{formatRelativeTime(snapshot.lastSeenMs, nowMs)}</span>
+                            <span>
+                              {formatRelativeTime(snapshot.lastSeenMs, nowMs, lang)}
+                            </span>
                           </div>
                         </>
                       ) : connectedPaired ? (
@@ -560,7 +582,7 @@ export function PanelView() {
                                 variant="glass"
                                 size="sm"
                                 icon={<RefreshCw size={12} />}
-                                aria-label="刷新电量"
+                                aria-label={t.refreshBattery}
                                 loading={refreshingBattery}
                                 onClick={() => void handleRefreshBattery()}
                               />
@@ -573,7 +595,7 @@ export function PanelView() {
                                 }
                                 onClick={() => void handleToggleConnection(connectedPaired)}
                               >
-                                断开
+                                {t.disconnect}
                               </Button>
                             </div>
                           </div>
@@ -589,23 +611,26 @@ export function PanelView() {
                           {connectedPaired.batteryLevel !== null ? (
                             <div className="capsules-grid single">
                               <BatteryCapsule
-                                label="耳机电量"
+                                label={t.headphoneBattery}
                                 badge="🎧"
                                 reading={{
                                   level: connectedPaired.batteryLevel,
                                   charging: false,
                                 }}
+                                language={lang}
                               />
                             </div>
                           ) : (
                             <div className="connected-sync-hint">
-                              蓝牙已连接 · 正在等待耳机电量广播（开盖可立即刷新）
+                              {t.connectedSyncHint}
                             </div>
                           )}
 
                           <div className="device-meta-line">
-                            <span>蓝牙已连接</span>
-                            <span>{connectedPaired.isApple ? "BLE 电量同步中" : "已就绪"}</span>
+                            <span>{t.bluetoothConnected}</span>
+                            <span>
+                              {connectedPaired.isApple ? t.bleBatterySyncing : t.ready}
+                            </span>
                           </div>
                         </>
                       ) : (
@@ -613,13 +638,13 @@ export function PanelView() {
                           <div className="empty-icon">
                             <Headphones size={20} />
                           </div>
-                          <div className="empty-title">耳机未在附近</div>
+                          <div className="empty-title">{t.notNearbyTitle}</div>
                           <div className="empty-subtitle">
                             {primaryPaired
                               ? primaryPaired.isApple
-                                ? `已绑定「${primaryPaired.name}」，靠近电脑并打开充电盒盖即可显示电量。`
-                                : `已绑定「${primaryPaired.name}」，连接耳机后即可自动显示状态与电量。`
-                              : "靠近电脑开盖或连接蓝牙耳机即可显示电量。"}
+                                ? t.notNearbyBoundApple(primaryPaired.name)
+                                : t.notNearbyBoundGeneric(primaryPaired.name)
+                              : t.notNearbyFallback}
                           </div>
                           {primaryPaired && (
                             <div className="empty-actions">
@@ -632,14 +657,14 @@ export function PanelView() {
                                 }
                                 onClick={() => void handleToggleConnection(primaryPaired)}
                               >
-                                尝试连接
+                                {t.tryConnect}
                               </Button>
                               <Button
                                 variant="glass"
                                 size="sm"
                                 onClick={() => setRoute("devices")}
                               >
-                                管理设备
+                                {t.manageDevices}
                               </Button>
                             </div>
                           )}
@@ -654,7 +679,7 @@ export function PanelView() {
                   <div key="devices" className="page-stage">
                     <Glass variant="clear" className="settings-card">
                       <div className="device-section-header">
-                        <span className="section-heading">已配对耳机</span>
+                        <span className="section-heading">{t.pairedHeadphones}</span>
                         <Button
                           variant="glass"
                           size="sm"
@@ -667,7 +692,7 @@ export function PanelView() {
                             }
                           }}
                         >
-                          {pairingOpen ? "收起扫描" : "配对新耳机"}
+                          {pairingOpen ? t.hideScan : t.pairNewHeadphones}
                         </Button>
                       </div>
 
@@ -692,9 +717,9 @@ export function PanelView() {
                                     <span className="device-row-sub">
                                       {dev.connected
                                         ? dev.batteryLevel !== null
-                                          ? `已连接 · ${dev.batteryLevel}%`
-                                          : "已连接"
-                                        : "已配对 · 未连接"}
+                                          ? t.connectedWithBattery(dev.batteryLevel)
+                                          : t.connected
+                                        : t.pairedNotConnected}
                                     </span>
                                   </div>
                                 </div>
@@ -707,7 +732,7 @@ export function PanelView() {
                                     disabled={busyAction !== null && !isConnecting}
                                     onClick={() => void handleToggleConnection(dev)}
                                   >
-                                    {dev.connected ? "断开" : "连接"}
+                                    {dev.connected ? t.disconnect : t.connect}
                                   </Button>
 
                                   {isConfirming ? (
@@ -718,14 +743,14 @@ export function PanelView() {
                                       disabled={busyAction !== null}
                                       onClick={() => void handleUnpair(dev)}
                                     >
-                                      确认移除
+                                      {t.confirmRemove}
                                     </Button>
                                   ) : (
                                     <Button
                                       variant="glass"
                                       size="sm"
                                       icon={<Trash2 size={12} />}
-                                      aria-label={`移除 ${dev.name}`}
+                                      aria-label={t.removeAria(dev.name)}
                                       loading={isUnpairing}
                                       disabled={busyAction !== null && !isUnpairing}
                                       onClick={() => void handleUnpair(dev)}
@@ -737,34 +762,30 @@ export function PanelView() {
                           })}
                         </div>
                       ) : (
-                        <div className="pairing-hint">
-                          当前电脑还没有已配对的蓝牙耳机，支持 AirPods、Beats 及其他常见品牌。
-                        </div>
+                        <div className="pairing-hint">{t.noPairedDevicesHint}</div>
                       )}
                     </Glass>
 
                     {pairingOpen && (
                       <Glass variant="clear" className="pairing-box">
                         <div className="device-section-header">
-                          <span className="section-heading">扫描配对模式设备</span>
+                          <span className="section-heading">{t.scanPairingTitle}</span>
                           <Button
                             variant="glass"
                             size="sm"
                             icon={<RefreshCw size={12} />}
-                            aria-label="重新扫描"
+                            aria-label={t.rescan}
                             loading={scanning}
                             onClick={() => void handleStartScan()}
                           />
                         </div>
 
-                        <div className="pairing-hint">
-                          将耳机置于配对模式（如 AirPods 开盖长按背面按钮至白灯闪烁，或其他耳机长按电源键）。
-                        </div>
+                        <div className="pairing-hint">{t.pairingInstructions}</div>
 
                         {scanning ? (
                           <div className="pairing-loading">
                             <Spinner size="sm" />
-                            <span>正在搜索附近可配对设备…</span>
+                            <span>{t.searchingPairable}</span>
                           </div>
                         ) : discovered.length > 0 ? (
                           <div className="device-list">
@@ -783,26 +804,24 @@ export function PanelView() {
                                   disabled={pairingId !== null}
                                   onClick={() => void handlePair(item)}
                                 >
-                                  配对
+                                  {t.pair}
                                 </Button>
                               </div>
                             ))}
                           </div>
                         ) : (
-                          <div className="pairing-hint">
-                            暂未发现可配对设备，确认白灯闪烁后点击右上角重新扫描。
-                          </div>
+                          <div className="pairing-hint">{t.noPairableFound}</div>
                         )}
 
                         <div className="pairing-footer">
-                          <span className="setting-hint">配对遇到系统验证？</span>
+                          <span className="setting-hint">{t.pairingSystemHelp}</span>
                           <Button
                             variant="glass"
                             size="sm"
                             icon={<ExternalLink size={12} />}
                             onClick={() => void openBluetoothSettings()}
                           >
-                            系统蓝牙设置
+                            {t.systemBluetoothSettings}
                           </Button>
                         </div>
                       </Glass>
@@ -814,14 +833,27 @@ export function PanelView() {
                 {route === "settings" && (
                   <div key="settings" className="page-stage">
                     <Glass variant="clear" className="settings-card">
-                      <div className="section-heading">弹窗与感应设置</div>
+                      <div className="section-heading">{t.settingsSectionHeading}</div>
 
                       <div className="setting-row stacked">
-                        <span className="setting-label">弹窗位置</span>
+                        <span className="setting-label">{t.languageLabel}</span>
                         <SegmentedControl
                           className="segmented-cols-2"
                           size="sm"
-                          items={POSITION_OPTIONS}
+                          items={LANGUAGE_OPTIONS}
+                          value={lang}
+                          onValueChange={(val) =>
+                            void patchSettings({ language: val as AppLanguage })
+                          }
+                        />
+                      </div>
+
+                      <div className="setting-row stacked">
+                        <span className="setting-label">{t.popupPositionLabel}</span>
+                        <SegmentedControl
+                          className="segmented-cols-2"
+                          size="sm"
+                          items={positionOptions}
                           value={settings.popupPosition}
                           onValueChange={(val) =>
                             void patchSettings({ popupPosition: val as PopupPosition })
@@ -830,11 +862,11 @@ export function PanelView() {
                       </div>
 
                       <div className="setting-row stacked">
-                        <span className="setting-label">防误弹感应距离</span>
+                        <span className="setting-label">{t.proximityRangeLabel}</span>
                         <SegmentedControl
                           className="segmented-cols-3"
                           size="sm"
-                          items={RSSI_PRESETS}
+                          items={rssiPresets}
                           value={rssiToPreset(settings.rssiThreshold)}
                           onValueChange={(val) =>
                             void patchSettings({ rssiThreshold: Number(val) })
@@ -844,13 +876,13 @@ export function PanelView() {
 
                       <div className="setting-row stacked">
                         <div className="setting-row">
-                          <span className="setting-label">自动消失时长</span>
+                          <span className="setting-label">{t.autoDismissLabel}</span>
                           <span className="setting-value-tag">
-                            {settings.popupDurationSecs} 秒
+                            {t.secondsShort(settings.popupDurationSecs)}
                           </span>
                         </div>
                         <Slider
-                          aria-label="自动消失时长"
+                          aria-label={t.autoDismissLabel}
                           min={3}
                           max={10}
                           step={1}
@@ -864,13 +896,13 @@ export function PanelView() {
                       {snapshot && snapshot.modelId !== 0 && pairedAppleCount > 1 && (
                         <div className="setting-row">
                           <div className="setting-label-group">
-                            <span className="setting-label">仅响应当前机型</span>
+                            <span className="setting-label">{t.lockModelLabel}</span>
                             <span className="setting-hint">
-                              仅关注 {snapshot.modelName}
+                              {t.lockModelHint(snapshot.modelName)}
                             </span>
                           </div>
                           <Switch
-                            aria-label="仅响应当前机型"
+                            aria-label={t.lockModelLabel}
                             checked={isLockedToCurrent}
                             onCheckedChange={(checked) =>
                               void patchSettings({
@@ -883,11 +915,13 @@ export function PanelView() {
 
                       <div className="setting-row">
                         <div className="setting-label-group">
-                          <span className="setting-label">开机自动启动</span>
-                          <span className="setting-hint">登录后静默驻留托盘</span>
+                          <span className="setting-label">
+                            {t.launchAtStartupLabel}
+                          </span>
+                          <span className="setting-hint">{t.launchAtStartupHint}</span>
                         </div>
                         <Switch
-                          aria-label="开机自动启动"
+                          aria-label={t.launchAtStartupLabel}
                           checked={settings.launchAtStartup}
                           onCheckedChange={(checked) =>
                             void patchSettings({ launchAtStartup: checked })

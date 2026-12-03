@@ -128,6 +128,15 @@ pub enum PopupPosition {
     BottomRight,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppLanguage {
+    #[default]
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "en")]
+    En,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -142,6 +151,9 @@ pub struct AppSettings {
     pub locked_model_id: Option<u16>,
     /// Launch PodsPal automatically on Windows sign-in.
     pub launch_at_startup: bool,
+    /// UI language ("zh-CN" or "en").
+    #[serde(default)]
+    pub language: AppLanguage,
 }
 
 impl Default for AppSettings {
@@ -153,6 +165,7 @@ impl Default for AppSettings {
             cooldown_secs: 15,
             locked_model_id: None,
             launch_at_startup: false,
+            language: AppLanguage::ZhCn,
         }
     }
 }

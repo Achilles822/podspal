@@ -6,13 +6,15 @@ import {
   getBatteryRingColor,
   getBatteryTone,
 } from "../lib/battery";
-import type { BatteryReading } from "../types/pods";
+import { getMessages } from "../lib/i18n";
+import type { AppLanguage, BatteryReading } from "../types/pods";
 
 interface BatteryCapsuleProps {
   label: string;
   badge: string;
   reading: BatteryReading;
   cached?: boolean;
+  language?: AppLanguage;
 }
 
 const RADIUS = 11;
@@ -23,7 +25,9 @@ export function BatteryCapsule({
   badge,
   reading,
   cached = false,
+  language = "zh-CN",
 }: BatteryCapsuleProps) {
+  const t = getMessages(language);
   const isCached = cached && reading.level !== null;
   const tone = getBatteryTone(reading);
   const ringColor = getBatteryRingColor(tone);
@@ -34,8 +38,8 @@ export function BatteryCapsule({
     <Glass
       variant="clear"
       className={`battery-capsule ${isCached ? "cached" : ""}`}
-      title={isCached ? "上次开盖时记录的充电盒电量" : undefined}
-      aria-label={`${label} ${isCached ? "上次记录电量" : "电量"} ${formatBatteryLevel(reading.level)}${reading.charging ? " 充电中" : ""}`}
+      title={isCached ? t.cachedCaseTooltip : undefined}
+      aria-label={`${label} ${isCached ? t.cachedBatteryWord : t.batteryWord} ${formatBatteryLevel(reading.level)}${reading.charging ? ` ${t.chargingWord}` : ""}`}
     >
       <div className="battery-ring-wrap">
         <svg className="battery-ring-svg" width="28" height="28" viewBox="0 0 28 28">

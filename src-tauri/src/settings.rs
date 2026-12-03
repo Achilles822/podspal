@@ -94,12 +94,14 @@ mod tests {
             cooldown_secs: 0,
             locked_model_id: Some(0x2420),
             launch_at_startup: true,
+            language: crate::models::AppLanguage::En,
         }
         .sanitized();
 
         assert_eq!(s.popup_duration_secs, 10);
         assert_eq!(s.rssi_threshold, -85);
         assert_eq!(s.cooldown_secs, 5);
+        assert_eq!(s.language, crate::models::AppLanguage::En);
     }
 
     #[test]
@@ -114,6 +116,7 @@ mod tests {
             cooldown_secs: 15,
             locked_model_id: Some(0x2420),
             launch_at_startup: false,
+            language: crate::models::AppLanguage::En,
         };
 
         save_settings(&temp_path, &initial).expect("save succeeds");

@@ -13,6 +13,8 @@ import {
 } from "../lib/tauri";
 import {
   DEFAULT_SETTINGS,
+  type AppLanguage,
+  type AppSettings,
   type PairedAppleDevice,
   type PodsSnapshot,
 } from "../types/pods";
@@ -22,6 +24,7 @@ const TICK_MS = 100;
 export function PopupView() {
   const [snapshot, setSnapshot] = useState<PodsSnapshot | null>(null);
   const [pairedDevices, setPairedDevices] = useState<PairedAppleDevice[]>([]);
+  const [language, setLanguage] = useState<AppLanguage>(DEFAULT_SETTINGS.language);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [durationMs, setDurationMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [remainingMs, setRemainingMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
@@ -56,6 +59,7 @@ export function PopupView() {
       if (!mounted) return;
       if (initialSnap) setSnapshot(initialSnap);
       setPairedDevices(paired);
+      setLanguage(settings.language ?? DEFAULT_SETTINGS.language);
       const total = settings.popupDurationSecs * 1000;
       setDurationMs(total);
       setRemainingMs(total);
@@ -75,6 +79,10 @@ export function PopupView() {
       setPairedDevices(list);
     }).then((fn) => unlisteners.push(fn));
 
+    subscribeEvent<AppSettings>(EVENTS.SETTINGS_UPDATED, (next) => {
+      setLanguage(next.language ?? DEFAULT_SETTINGS.language);
+    }).then((fn) => unlisteners.push(fn));
+
     subscribeEvent<PodsSnapshot>(EVENTS.POPUP_TRIGGER, async (next) => {
       setSnapshot(next);
       const [latestSettings, latestPaired] = await Promise.all([
@@ -82,6 +90,7 @@ export function PopupView() {
         getPairedDevices(),
       ]);
       setPairedDevices(latestPaired);
+      setLanguage(latestSettings.language ?? DEFAULT_SETTINGS.language);
       resetCountdown(latestSettings.popupDurationSecs * 1000);
     }).then((fn) => unlisteners.push(fn));
 
@@ -148,6 +157,7 @@ export function PopupView() {
     <div key={renderKey} className="popup-root">
       <PopupCard
         snapshot={snapshot}
+        language={language}
         progressRatio={durationMs > 0 ? remainingMs / durationMs : 0}
         connected={matchedDevice?.connected ?? false}
         connectionBusy={connectionBusy}

@@ -484,10 +484,10 @@ mod tests {
 
     #[test]
     fn decodes_utf8_and_strips_null_terminator() {
-        let mut bytes = "洋的AirPods Pro".as_bytes().to_vec();
+        let mut bytes = "我的AirPods Pro".as_bytes().to_vec();
         bytes.push(0);
         bytes.push(0);
-        assert_eq!(decode_bt_name(&bytes).as_deref(), Some("洋的AirPods Pro"));
+        assert_eq!(decode_bt_name(&bytes).as_deref(), Some("我的AirPods Pro"));
         assert_eq!(decode_bt_name(&[0, 0]), None);
     }
 }

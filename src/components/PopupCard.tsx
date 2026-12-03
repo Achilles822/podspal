@@ -1,12 +1,14 @@
 import { Button, Glass } from "glisse";
 import { X } from "lucide-react";
 
-import type { PodsSnapshot } from "../types/pods";
+import { getMessages } from "../lib/i18n";
+import type { AppLanguage, PodsSnapshot } from "../types/pods";
 import { BatteryCapsule } from "./BatteryCapsule";
 import { HeadphoneArtwork } from "./HeadphoneArtwork";
 
 interface PopupCardProps {
   snapshot: PodsSnapshot;
+  language?: AppLanguage;
   progressRatio?: number;
   connected?: boolean;
   connectionBusy?: boolean;
@@ -18,6 +20,7 @@ interface PopupCardProps {
 
 export function PopupCard({
   snapshot,
+  language = "zh-CN",
   progressRatio,
   connected = false,
   connectionBusy = false,
@@ -26,6 +29,8 @@ export function PopupCard({
   onMouseEnter,
   onMouseLeave,
 }: PopupCardProps) {
+  const t = getMessages(language);
+
   return (
     <div className="window-viewport">
       <div
@@ -55,7 +60,7 @@ export function PopupCard({
                     loading={connectionBusy}
                     onClick={onToggleConnect}
                   >
-                    {connected ? "断开" : "连接"}
+                    {connected ? t.disconnect : t.connect}
                   </Button>
                 )}
                 {onDismiss && (
@@ -63,7 +68,7 @@ export function PopupCard({
                     variant="glass"
                     size="sm"
                     icon={<X size={13} />}
-                    aria-label="关闭弹窗"
+                    aria-label={t.dismissPopup}
                     onClick={onDismiss}
                   />
                 )}
@@ -79,17 +84,33 @@ export function PopupCard({
 
             {snapshot.isSingleUnit ? (
               <div className="capsules-grid single">
-                <BatteryCapsule label="耳机电量" badge="🎧" reading={snapshot.left} />
+                <BatteryCapsule
+                  label={t.headphoneBattery}
+                  badge="🎧"
+                  reading={snapshot.left}
+                  language={language}
+                />
               </div>
             ) : (
               <div className="capsules-grid">
-                <BatteryCapsule label="左耳" badge="L" reading={snapshot.left} />
-                <BatteryCapsule label="右耳" badge="R" reading={snapshot.right} />
                 <BatteryCapsule
-                  label="充电盒"
-                  badge="盒"
+                  label={t.leftEar}
+                  badge="L"
+                  reading={snapshot.left}
+                  language={language}
+                />
+                <BatteryCapsule
+                  label={t.rightEar}
+                  badge="R"
+                  reading={snapshot.right}
+                  language={language}
+                />
+                <BatteryCapsule
+                  label={t.chargingCase}
+                  badge={t.caseBadge}
                   reading={snapshot.case}
                   cached={Boolean(snapshot.caseCached)}
+                  language={language}
                 />
               </div>
             )}

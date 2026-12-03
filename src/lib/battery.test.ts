@@ -36,5 +36,12 @@ describe("battery helpers", () => {
     expect(formatRelativeTime(10_000, 12_000)).toBe("刚刚更新");
     expect(formatRelativeTime(10_000, 35_000)).toBe("25 秒前");
     expect(formatRelativeTime(0, 125_000)).toBe("2 分钟前");
+
+    expect(formatRssiLabel(-48, "en")).toContain("Very close");
+    expect(formatRssiLabel(-64, "en")).toContain("Good signal");
+    expect(formatRssiLabel(-76, "en")).toContain("Far");
+    expect(formatRelativeTime(10_000, 12_000, "en")).toBe("Just now");
+    expect(formatRelativeTime(10_000, 35_000, "en")).toBe("25s ago");
+    expect(formatRelativeTime(0, 125_000, "en")).toBe("2m ago");
   });
 });

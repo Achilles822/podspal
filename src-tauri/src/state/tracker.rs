@@ -842,7 +842,7 @@ mod tests {
     fn ignores_stranger_wearing_same_model_when_paired_device_disconnected() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
 
         // Reproduces neighbor wearing same AirPods Pro 2 model (left=40%, no case, -63 dBm)
         let mut stranger_earbud = sample_packet(0x2420, true, 1);
@@ -865,14 +865,14 @@ mod tests {
     fn allows_close_open_case_popup_even_before_windows_connects() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
 
         // User opens their own charging case right beside PC (-48 dBm, valid case battery)
         let d1 = tracker
             .ingest(0xAAAA, sample_packet(0x2420, true, 2), -48, 1_000, &settings, &paired)
             .expect("close open case accepted");
         assert!(!d1.should_popup);
-        assert_eq!(d1.snapshot.model_name, "洋的AirPods Pro");
+        assert_eq!(d1.snapshot.model_name, "我的AirPods Pro");
         assert_eq!(d1.snapshot.mac.as_deref(), Some("40B3FA120900"));
 
         let d2 = tracker
@@ -885,7 +885,7 @@ mod tests {
     fn accepts_connected_headset_and_ignores_unpaired_models() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         assert!(tracker
             .ingest(0xAAAA, sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
@@ -898,7 +898,7 @@ mod tests {
         let d = tracker
             .ingest(0xAAAA, sample_packet(0x2420, false, 1), -62, 2_500, &settings, &paired)
             .expect("connected paired device elected after window");
-        assert_eq!(d.snapshot.model_name, "洋的AirPods Pro");
+        assert_eq!(d.snapshot.model_name, "我的AirPods Pro");
         assert!(!d.should_popup);
     }
 
@@ -906,7 +906,7 @@ mod tests {
     fn blocks_neighbor_same_model_crosstalk_while_connected() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         // User's own AirPods Pro (0xAAAA) locks via close open-case (90% / 80% / 70%)
         let own = tracker
@@ -956,7 +956,7 @@ mod tests {
     fn cold_start_election_picks_closer_transmitter_over_earlier_neighbor() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         let mut neighbor = sample_packet(0x2420, false, 1);
         neighbor.left.level = Some(20);
@@ -994,7 +994,7 @@ mod tests {
             cooldown_secs: 15,
             ..Default::default()
         };
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         // Establish lock on 0xAAAA
         tracker.ingest(0xAAAA, sample_packet(0x2420, false, 1), -52, 1_000, &settings, &paired);
@@ -1034,7 +1034,7 @@ mod tests {
     fn clears_snapshot_to_empty_state_after_stale_timeout() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         tracker.ingest(0xAAAA, sample_packet(0x2420, true, 1), -50, 1_000, &settings, &paired);
         assert!(tracker.snapshot(20_000).is_some());
@@ -1096,7 +1096,7 @@ mod tests {
     fn remembers_case_battery_when_earbuds_removed_and_clears_charging_flag() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         // Open lid while case is charging at 60%
         let mut open_charging = sample_packet(0x2420, true, 1);
@@ -1159,7 +1159,7 @@ mod tests {
 
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         // Lock onto user's AirPods Pro with 80% case
         let mut own = sample_packet(0x2420, true, 1);
@@ -1212,7 +1212,7 @@ mod tests {
     fn never_applies_case_cache_to_disconnected_open_case_gate_or_single_unit() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired_disc = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let paired_disc = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
 
         // Seed cache for this MAC from a previous session
         let mut seed = HashMap::new();
@@ -1265,11 +1265,11 @@ mod tests {
         assert!(tracker.snapshot(2_000).is_none());
 
         // 4 seconds later, pairing completes and device enters paired list (even if not yet connected)
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
         let hydrated = tracker
             .hydrate_newly_paired(&paired, 6_000, &settings)
             .expect("immediately hydrates battery from pairing-mode beacon");
-        assert_eq!(hydrated.snapshot.model_name, "洋的AirPods Pro");
+        assert_eq!(hydrated.snapshot.model_name, "我的AirPods Pro");
         assert_eq!(hydrated.snapshot.left.level, Some(90));
         assert_eq!(hydrated.snapshot.right.level, Some(80));
         assert_eq!(hydrated.snapshot.case.level, Some(60));
@@ -1287,7 +1287,7 @@ mod tests {
     fn fast_sync_locks_ultra_close_connected_headset_immediately_while_blocking_distant_neighbor() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
         tracker.trigger_fast_sync(1_000);
 
         // Distant neighbor at -54 dBm does NOT get 1-frame fast-lock

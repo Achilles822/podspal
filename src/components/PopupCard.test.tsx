@@ -113,4 +113,22 @@ describe("PopupCard", () => {
     expect(screen.getByLabelText("充电盒 上次记录电量 50%")).toBeInTheDocument();
     expect(screen.getByText("50%")).toBeInTheDocument();
   });
+
+  it("renders English labels when language is set to en", () => {
+    render(
+      <PopupCard
+        snapshot={sampleAirPodsPro}
+        language="en"
+        connected={false}
+        onToggleConnect={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Left")).toBeInTheDocument();
+    expect(screen.getByText("Right")).toBeInTheDocument();
+    expect(screen.getByText("Case")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss popup" })).toBeInTheDocument();
+  });
 });
