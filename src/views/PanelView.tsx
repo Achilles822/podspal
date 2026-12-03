@@ -15,6 +15,7 @@ import {
 
 import { BatteryCapsule } from "../components/BatteryCapsule";
 import { HeadphoneArtwork } from "../components/HeadphoneArtwork";
+import { PodsPalLogo } from "../components/PodsPalLogo";
 import { formatRelativeTime, formatRssiLabel } from "../lib/battery";
 import {
   connectBluetoothDevice,
@@ -335,7 +336,7 @@ export function PanelView() {
                 {route === "home" ? (
                   <>
                     <div className="brand-mark">
-                      <Headphones size={14} strokeWidth={2.4} />
+                      <PodsPalLogo size={26} />
                     </div>
                     <span className="brand-title">PodsPal</span>
                     <span className="status-pill">

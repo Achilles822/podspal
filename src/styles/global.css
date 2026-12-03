@@ -329,16 +329,17 @@ body,
 }
 
 .brand-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #32a8ff 0%, #0f56d9 100%);
+  width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-  box-shadow: 0 3px 10px rgba(15, 86, 217, 0.32);
   flex-shrink: 0;
+  filter: drop-shadow(0 2px 6px rgba(9, 13, 22, 0.24));
+}
+
+.brand-logo {
+  display: block;
 }
 
 .brand-title {
