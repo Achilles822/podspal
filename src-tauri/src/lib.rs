@@ -188,6 +188,18 @@ fn update_tray_tooltip(app: &AppHandle, snapshot: Option<&PodsSnapshot>) {
     }
 }
 
+fn trigger_active_battery_sync(app: &AppHandle, burst_secs: u64) {
+    let state = app.state::<AppState>();
+    if let Ok(mut tracker) = state.tracker.lock() {
+        tracker.trigger_fast_sync(now_ms());
+    }
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(watcher) = guard.as_ref() {
+            watcher.boost_active_scan(Duration::from_secs(burst_secs));
+        }
+    };
+}
+
 fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleDevice> {
     let latest = load_paired_apple_devices();
     let state = app.state::<AppState>();
@@ -208,56 +220,67 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
         let _ = app.emit(EVENT_PAIRED_UPDATED, &latest);
     }
 
-    // If an unpaired headset was previously displayed, clear it immediately.
+    // If an unpaired headset was previously displayed, clear it immediately; if a brand-new
+    // Apple headset was just paired, immediately replay any close-range pairing-mode beacon.
     let settings = state
         .settings
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    let (pruned, cache_to_save, generic_outcome) = state
+    let now = now_ms();
+    let (pruned, hydrated, cache_to_save, generic_outcome) = state
         .tracker
         .lock()
         .map(|mut t| {
-            let (pruned, cache_dirty) = t.prune_unpaired(&latest);
+            let (pruned, mut cache_dirty) = t.prune_unpaired(&latest);
+            let hydrated = t.hydrate_newly_paired(&latest, now, &settings);
+            if hydrated.as_ref().is_some_and(|d| d.case_cache_dirty) {
+                cache_dirty = true;
+            }
             let cache_to_save = if cache_dirty {
                 Some(t.export_case_cache())
             } else {
                 None
             };
-            let outcome = t.sync_connected_generic(&latest, now_ms(), &settings);
-            (pruned, cache_to_save, outcome)
+            let outcome = t.sync_connected_generic(&latest, now, &settings);
+            (pruned, hydrated, cache_to_save, outcome)
         })
-        .unwrap_or((false, None, GenericSyncOutcome::NoChange));
+        .unwrap_or((false, None, None, GenericSyncOutcome::NoChange));
 
     if let Some(cache) = cache_to_save {
         let _ = save_case_cache(&state.case_cache_path, &cache);
     }
 
-    match generic_outcome {
-        GenericSyncOutcome::Updated(decision) => {
-            update_tray_tooltip(app, Some(&decision.snapshot));
-            let _ = app.emit(EVENT_STATE_UPDATED, Some(&decision.snapshot));
-            if decision.should_popup {
-                let _ = app.emit(EVENT_POPUP_TRIGGER, &decision.snapshot);
-                show_popup_no_activate(app, settings.popup_position);
+    if let Some(decision) = hydrated {
+        update_tray_tooltip(app, Some(&decision.snapshot));
+        let _ = app.emit(EVENT_STATE_UPDATED, Some(&decision.snapshot));
+    } else {
+        match generic_outcome {
+            GenericSyncOutcome::Updated(decision) => {
+                update_tray_tooltip(app, Some(&decision.snapshot));
+                let _ = app.emit(EVENT_STATE_UPDATED, Some(&decision.snapshot));
+                if decision.should_popup {
+                    let _ = app.emit(EVENT_POPUP_TRIGGER, &decision.snapshot);
+                    show_popup_no_activate(app, settings.popup_position);
+                }
             }
-        }
-        GenericSyncOutcome::Cleared => {
-            update_tray_tooltip(app, None);
-            let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
-        }
-        GenericSyncOutcome::NoChange => {
-            if pruned {
+            GenericSyncOutcome::Cleared => {
                 update_tray_tooltip(app, None);
                 let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
-            } else if changed {
-                let current_snap = state
-                    .tracker
-                    .lock()
-                    .ok()
-                    .and_then(|t| t.snapshot(now_ms()));
-                update_tray_tooltip(app, current_snap.as_ref());
+            }
+            GenericSyncOutcome::NoChange => {
+                if pruned {
+                    update_tray_tooltip(app, None);
+                    let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+                } else if changed {
+                    let current_snap = state
+                        .tracker
+                        .lock()
+                        .ok()
+                        .and_then(|t| t.snapshot(now_ms()));
+                    update_tray_tooltip(app, current_snap.as_ref());
+                }
             }
         }
     }
@@ -490,6 +513,7 @@ async fn connect_bluetooth_device(
     }
 
     suppress_panel_blur(&app, 1_500);
+    trigger_active_battery_sync(&app, 6);
     refocus_panel_if_visible(&app);
     Ok(latest)
 }
@@ -595,13 +619,13 @@ async fn pair_bluetooth_device(
     device_id: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
     suppress_panel_blur(&app, 15_000);
-    let prev_count = {
+    let prev_macs: std::collections::HashSet<String> = {
         let state = app.state::<AppState>();
         state
             .paired_devices
             .lock()
-            .map(|l| l.len())
-            .unwrap_or(0)
+            .map(|l| l.iter().map(|d| d.mac.clone()).collect())
+            .unwrap_or_default()
     };
     let pair_res = tauri::async_runtime::spawn_blocking(move || control::pair_device(&device_id))
         .await
@@ -613,7 +637,11 @@ async fn pair_bluetooth_device(
         return Err(err);
     }
 
+    // Trigger an immediate Active BLE burst scan so we catch battery beacons right away.
+    trigger_active_battery_sync(&app, 8);
+
     let mut latest = Vec::new();
+    let mut newly_paired_mac: Option<String> = None;
     for _ in 0..6 {
         tokio::time::sleep(Duration::from_millis(450)).await;
         let app_clone = app.clone();
@@ -621,14 +649,46 @@ async fn pair_bluetooth_device(
             tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
                 .await
                 .map_err(|e| format!("刷新已配对列表失败: {e}"))?;
-        if latest.len() > prev_count {
+        if let Some(dev) = latest.iter().find(|d| !prev_macs.contains(&d.mac)) {
+            newly_paired_mac = Some(dev.mac.clone());
             break;
+        }
+    }
+
+    // Best-effort auto-connect right after initial pairing if Windows left the headset idle.
+    if let Some(mac) = newly_paired_mac {
+        let already_connected = latest
+            .iter()
+            .any(|d| d.mac.eq_ignore_ascii_case(&mac) && d.connected);
+        if !already_connected {
+            let mac_for_conn = mac.clone();
+            let _ =
+                tauri::async_runtime::spawn_blocking(move || control::connect_device(&mac_for_conn))
+                    .await;
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            let app_clone = app.clone();
+            if let Ok(refreshed) = tauri::async_runtime::spawn_blocking(move || {
+                refresh_paired_devices(&app_clone, true)
+            })
+            .await
+            {
+                latest = refreshed;
+            }
         }
     }
 
     suppress_panel_blur(&app, 1_500);
     refocus_panel_if_visible(&app);
     Ok(latest)
+}
+
+#[tauri::command]
+async fn refresh_battery_now(app: AppHandle) -> Vec<PairedAppleDevice> {
+    trigger_active_battery_sync(&app, 6);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -744,6 +804,17 @@ pub fn run() {
             }
 
             let _ = start_or_restart_ble(handle);
+            {
+                let state = handle.state::<AppState>();
+                let has_connected_apple = state
+                    .paired_devices
+                    .lock()
+                    .map(|list| list.iter().any(|d| d.is_apple && d.connected))
+                    .unwrap_or(false);
+                if has_connected_apple {
+                    trigger_active_battery_sync(handle, 6);
+                }
+            }
 
             // Background task: expire stale device snapshots & sync paired/connection status.
             let bg_app = handle.clone();
@@ -787,6 +858,7 @@ pub fn run() {
             unpair_bluetooth_device,
             scan_pairable_devices,
             pair_bluetooth_device,
+            refresh_battery_now,
             open_bluetooth_settings,
         ])
         .run(tauri::generate_context!())

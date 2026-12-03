@@ -67,6 +67,7 @@ vi.mock("../lib/tauri", () => ({
   unpairBluetoothDevice: () => mockUnpair(),
   scanPairableDevices: () => mockScan(),
   pairBluetoothDevice: () => mockPair(),
+  refreshBatteryNow: vi.fn().mockResolvedValue([]),
   openBluetoothSettings: vi.fn().mockResolvedValue(undefined),
   hidePanelWindow: vi.fn().mockResolvedValue(undefined),
   restartBleWatcher: vi.fn().mockResolvedValue({ status: "active" }),

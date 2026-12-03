@@ -9,6 +9,8 @@ pub type StatusCallback = Arc<dyn Fn(AdapterStatus) + Send + Sync>;
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
     use windows::core::Ref;
     use windows::Devices::Bluetooth::Advertisement::{
         BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
@@ -22,11 +24,47 @@ mod platform {
         watcher: BluetoothLEAdvertisementWatcher,
         received_token: i64,
         stopped_token: i64,
+        packet_cb: PacketCallback,
+        burst_running: Arc<AtomicBool>,
     }
 
     // WinRT agile object safe to hold across threads behind a Mutex.
     unsafe impl Send for BleWatcherHandle {}
     unsafe impl Sync for BleWatcherHandle {}
+
+    fn make_received_handler(
+        packet_cb: PacketCallback,
+    ) -> TypedEventHandler<
+        BluetoothLEAdvertisementWatcher,
+        BluetoothLEAdvertisementReceivedEventArgs,
+    > {
+        TypedEventHandler::<
+            BluetoothLEAdvertisementWatcher,
+            BluetoothLEAdvertisementReceivedEventArgs,
+        >::new(move |_sender, args: Ref<'_, BluetoothLEAdvertisementReceivedEventArgs>| {
+            if let Some(args) = args.as_ref() {
+                if let Ok(adv) = args.Advertisement() {
+                    if let Ok(mdata_list) = adv.GetManufacturerDataByCompanyId(APPLE_COMPANY_ID) {
+                        let count = mdata_list.Size().unwrap_or(0);
+                        let ble_addr = args.BluetoothAddress().unwrap_or(0);
+                        let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
+                        for idx in 0..count {
+                            if let Ok(section) = mdata_list.GetAt(idx) {
+                                if let Ok(buf) = section.Data() {
+                                    if let Some(bytes) = buffer_to_vec(&buf) {
+                                        if let Some(parsed) = parse_proximity_pairing(&bytes) {
+                                            packet_cb(ble_addr, parsed, rssi);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
 
     impl BleWatcherHandle {
         pub fn start(
@@ -42,35 +80,7 @@ mod platform {
             // Passive mode keeps power consumption minimal while receiving Apple Continuity beacons.
             let _ = watcher.SetScanningMode(BluetoothLEScanningMode::Passive);
 
-            let packet_cb = on_packet.clone();
-            let received_handler = TypedEventHandler::<
-                BluetoothLEAdvertisementWatcher,
-                BluetoothLEAdvertisementReceivedEventArgs,
-            >::new(move |_sender, args: Ref<'_, BluetoothLEAdvertisementReceivedEventArgs>| {
-                if let Some(args) = args.as_ref() {
-                    if let Ok(adv) = args.Advertisement() {
-                        if let Ok(mdata_list) = adv.GetManufacturerDataByCompanyId(APPLE_COMPANY_ID)
-                        {
-                            let count = mdata_list.Size().unwrap_or(0);
-                            let ble_addr = args.BluetoothAddress().unwrap_or(0);
-                            let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
-                            for idx in 0..count {
-                                if let Ok(section) = mdata_list.GetAt(idx) {
-                                    if let Ok(buf) = section.Data() {
-                                        if let Some(bytes) = buffer_to_vec(&buf) {
-                                            if let Some(parsed) = parse_proximity_pairing(&bytes) {
-                                                packet_cb(ble_addr, parsed, rssi);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            });
-
+            let received_handler = make_received_handler(on_packet.clone());
             let received_token = watcher.Received(&received_handler).map_err(|e| {
                 AdapterStatus::Error {
                     message: format!("注册蓝牙广播回调失败: {e}"),
@@ -122,7 +132,38 @@ mod platform {
                 watcher,
                 received_token,
                 stopped_token,
+                packet_cb: on_packet,
+                burst_running: Arc::new(AtomicBool::new(false)),
             })
+        }
+
+        /// Spawns a temporary high-duty `Active` BLE scan burst (e.g. 6s after pairing,
+        /// connecting, or manual refresh) to receive AirPods battery broadcasts much faster
+        /// without keeping active scanning enabled permanently.
+        pub fn boost_active_scan(&self, duration: Duration) {
+            if self
+                .burst_running
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let cb = self.packet_cb.clone();
+            let flag = self.burst_running.clone();
+            std::thread::spawn(move || {
+                if let Ok(active_watcher) = BluetoothLEAdvertisementWatcher::new() {
+                    let _ = active_watcher.SetScanningMode(BluetoothLEScanningMode::Active);
+                    let handler = make_received_handler(cb);
+                    if let Ok(token) = active_watcher.Received(&handler) {
+                        if active_watcher.Start().is_ok() {
+                            std::thread::sleep(duration);
+                            let _ = active_watcher.Stop();
+                        }
+                        let _ = active_watcher.RemoveReceived(token);
+                    }
+                }
+                flag.store(false, Ordering::SeqCst);
+            });
         }
 
         pub fn stop(&self) {
@@ -164,6 +205,8 @@ mod platform {
             on_status(AdapterStatus::Unavailable);
             Err(AdapterStatus::Unavailable)
         }
+
+        pub fn boost_active_scan(&self, _duration: std::time::Duration) {}
 
         pub fn stop(&self) {}
     }

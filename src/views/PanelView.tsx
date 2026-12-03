@@ -28,6 +28,7 @@ import {
   hidePanelWindow,
   openBluetoothSettings,
   pairBluetoothDevice,
+  refreshBatteryNow,
   restartBleWatcher,
   scanPairableDevices,
   subscribeEvent,
@@ -90,6 +91,7 @@ export function PanelView() {
   const [scanning, setScanning] = useState(false);
   const [discovered, setDiscovered] = useState<DiscoveredDevice[]>([]);
   const [pairingId, setPairingId] = useState<string | null>(null);
+  const [refreshingBattery, setRefreshingBattery] = useState(false);
   const [feedback, setFeedback] = useState<{
     text: string;
     isError?: boolean;
@@ -190,6 +192,17 @@ export function PanelView() {
   async function handleRetryBluetooth() {
     const status = await restartBleWatcher();
     setAdapterStatus(status);
+  }
+
+  async function handleRefreshBattery() {
+    if (refreshingBattery) return;
+    setRefreshingBattery(true);
+    try {
+      const updated = await refreshBatteryNow();
+      setPairedDevices(updated);
+    } finally {
+      window.setTimeout(() => setRefreshingBattery(false), 1200);
+    }
   }
 
   async function handleToggleConnection(device: PairedAppleDevice) {
@@ -536,14 +549,24 @@ export function PanelView() {
                               <span className="live-dot" />
                               <span className="popup-title">{connectedPaired.name}</span>
                             </div>
-                            <Button
-                              variant="glass"
-                              size="sm"
-                              loading={busyMac === connectedPaired.mac}
-                              onClick={() => void handleToggleConnection(connectedPaired)}
-                            >
-                              断开
-                            </Button>
+                            <div className="popup-header-actions">
+                              <Button
+                                variant="glass"
+                                size="sm"
+                                icon={<RefreshCw size={12} />}
+                                aria-label="刷新电量"
+                                loading={refreshingBattery}
+                                onClick={() => void handleRefreshBattery()}
+                              />
+                              <Button
+                                variant="glass"
+                                size="sm"
+                                loading={busyMac === connectedPaired.mac}
+                                onClick={() => void handleToggleConnection(connectedPaired)}
+                              >
+                                断开
+                              </Button>
+                            </div>
                           </div>
 
                           <div className="artwork-stage" style={{ height: 64 }}>

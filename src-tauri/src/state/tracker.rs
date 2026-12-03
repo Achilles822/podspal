@@ -31,6 +31,12 @@ const BATTERY_CONTINUITY_WINDOW_MS: u64 = 600_000;
 const MAX_CONTINUITY_BATTERY_DELTA: u8 = 20;
 /// Minimum interval between disk persists of an unchanged case battery level (5 minutes).
 const CASE_PERSIST_REFRESH_MS: u64 = 300_000;
+/// Retention window for close-range open-case packets captured right before initial pairing completes.
+const RECENT_UNPAIRED_TTL_MS: u64 = 45_000;
+/// Ultra-close RSSI threshold allowing immediate 1-frame lock during an explicit fast-sync burst.
+const FAST_SYNC_INSTANT_MIN_RSSI: i16 = -46;
+/// Duration of the fast-sync window triggered after pairing, connecting, or manual refresh.
+const FAST_SYNC_WINDOW_MS: u64 = 10_000;
 /// Ambient glow accent used for brand-neutral third-party Bluetooth headphones.
 const GENERIC_ACCENT_HEX: &str = "#5E9EFF";
 
@@ -169,13 +175,24 @@ impl ModelSession {
     }
 }
 
+#[derive(Debug, Clone)]
+struct RecentUnpairedPacket {
+    ble_addr: u64,
+    packet: ParsedApplePacket,
+    rssi: i16,
+    seen_ms: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct DeviceTracker {
     current: Option<PodsSnapshot>,
     sessions_by_model: HashMap<u16, ModelSession>,
+    known_paired_macs: HashSet<String>,
     known_connected_generic: HashSet<String>,
+    recent_unpaired_open_case: HashMap<u16, RecentUnpairedPacket>,
     case_cache_by_mac: HashMap<String, CachedCaseBattery>,
     last_persisted_case: HashMap<String, (u8, u64)>,
+    fast_sync_until_ms: u64,
     last_popup_ms: Option<u64>,
 }
 
@@ -227,9 +244,10 @@ impl DeviceTracker {
         Some(snap.clone())
     }
 
-    /// Seeds already-connected third-party Bluetooth headphones at startup without triggering
-    /// an unsolicited popup, so the tray panel displays their live status immediately.
+    /// Seeds already-connected third-party Bluetooth headphones and known paired MACs at startup
+    /// without triggering an unsolicited popup.
     pub fn seed_connected_generic(&mut self, paired_devices: &[PairedAppleDevice], now_ms: u64) {
+        self.known_paired_macs = paired_devices.iter().map(|d| d.mac.clone()).collect();
         self.known_connected_generic = paired_devices
             .iter()
             .filter(|d| !d.is_apple && d.connected)
@@ -241,6 +259,52 @@ impl DeviceTracker {
                 self.current = Some(generic_snapshot(dev, now_ms));
             }
         }
+    }
+
+    /// Opens a brief fast-sync window (e.g. right after pairing, connecting, or manual refresh)
+    /// so ultra-close connected headsets lock on the very first fresh BLE frame.
+    pub fn trigger_fast_sync(&mut self, now_ms: u64) {
+        self.fast_sync_until_ms = now_ms.saturating_add(FAST_SYNC_WINDOW_MS);
+    }
+
+    /// When a brand-new Apple headset appears in `paired_devices` (e.g. right after initial pairing),
+    /// immediately replays any close-range open-case BLE packet captured during the pairing flow
+    /// so L/R/Case battery renders instantaneously with zero wait.
+    pub fn hydrate_newly_paired(
+        &mut self,
+        paired_devices: &[PairedAppleDevice],
+        now_ms: u64,
+        settings: &AppSettings,
+    ) -> Option<TrackerDecision> {
+        self.recent_unpaired_open_case
+            .retain(|_, p| now_ms.saturating_sub(p.seen_ms) <= RECENT_UNPAIRED_TTL_MS);
+
+        let newly_paired_apple: Vec<&PairedAppleDevice> = paired_devices
+            .iter()
+            .filter(|d| d.is_apple && !self.known_paired_macs.contains(&d.mac))
+            .collect();
+
+        self.known_paired_macs = paired_devices.iter().map(|d| d.mac.clone()).collect();
+
+        for dev in newly_paired_apple {
+            if let Some(recent) = self.recent_unpaired_open_case.remove(&dev.model_id) {
+                if now_ms.saturating_sub(recent.seen_ms) <= RECENT_UNPAIRED_TTL_MS {
+                    let mut decision = self.ingest(
+                        recent.ble_addr,
+                        recent.packet,
+                        recent.rssi,
+                        now_ms,
+                        settings,
+                        paired_devices,
+                    )?;
+                    // Initial hydration right after pairing updates the panel cleanly without a duplicate popup.
+                    decision.should_popup = false;
+                    return Some(decision);
+                }
+            }
+        }
+
+        None
     }
 
     /// Synchronizes non-Apple Bluetooth headphones (Sony, Bose, Huawei, Xiaomi, etc.) based on
@@ -364,11 +428,39 @@ impl DeviceTracker {
         settings: &AppSettings,
         paired_devices: &[PairedAppleDevice],
     ) -> Option<TrackerDecision> {
+        let has_valid_case_open =
+            !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
+
         let matching_paired: Vec<&PairedAppleDevice> = paired_devices
             .iter()
             .filter(|d| d.is_apple && d.model_id == packet.model_id)
             .collect();
         if matching_paired.is_empty() {
+            // Silently remember close-range open-case pairing beacons for 45s (never shown while
+            // unpaired) so the moment pairing finishes we can display L/R/Case battery immediately.
+            if has_valid_case_open && rssi >= CLOSE_CASE_LOCK_MIN_RSSI {
+                self.recent_unpaired_open_case
+                    .retain(|_, p| now_ms.saturating_sub(p.seen_ms) <= RECENT_UNPAIRED_TTL_MS);
+                let replace = match self.recent_unpaired_open_case.get(&packet.model_id) {
+                    None => true,
+                    Some(prev) => {
+                        rssi >= prev.rssi
+                            || prev.ble_addr == ble_addr
+                            || now_ms.saturating_sub(prev.seen_ms) > 5_000
+                    }
+                };
+                if replace {
+                    self.recent_unpaired_open_case.insert(
+                        packet.model_id,
+                        RecentUnpairedPacket {
+                            ble_addr,
+                            packet,
+                            rssi,
+                            seen_ms: now_ms,
+                        },
+                    );
+                }
+            }
             return None;
         }
 
@@ -386,9 +478,6 @@ impl DeviceTracker {
             .copied();
         let preferred_name = preferred_device.map(|d| d.name.as_str()).unwrap_or_default();
         let preferred_mac = preferred_device.map(|d| d.mac.clone());
-
-        let has_valid_case_open =
-            !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
 
         if is_connected {
             if rssi < settings.rssi_threshold {
@@ -471,10 +560,18 @@ impl DeviceTracker {
                 } else {
                     // Cold-start election for earbud-only packets: wait briefly so a closer
                     // headset wins over a farther colleague who happened to broadcast first.
-                    let election_ready = candidate.frame_count >= 3
+                    // During an explicit fast-sync burst, allow ultra-close (>= -46 dBm) sole
+                    // transmitters to lock immediately on the first frame.
+                    let in_fast_sync = now_ms <= self.fast_sync_until_ms;
+                    let instant_fast_lock = in_fast_sync
+                        && rssi >= FAST_SYNC_INSTANT_MIN_RSSI
+                        && session.is_strongest_recent(ble_addr, now_ms);
+                    let election_ready = instant_fast_lock
+                        || candidate.frame_count >= 3
                         || (candidate.frame_count >= 2
-                            && now_ms.saturating_sub(candidate.first_seen_ms)
-                                >= ELECTION_WINDOW_MS);
+                            && (in_fast_sync
+                                || now_ms.saturating_sub(candidate.first_seen_ms)
+                                    >= ELECTION_WINDOW_MS));
                     if election_ready && session.is_strongest_recent(ble_addr, now_ms) {
                         session.locked = Some(LockedAddr {
                             ble_addr,
@@ -1147,5 +1244,67 @@ mod tests {
             .unwrap();
         assert_eq!(max_res.snapshot.case.level, None);
         assert!(!max_res.snapshot.case_cached);
+    }
+
+    #[test]
+    fn hydrates_battery_instantly_after_initial_pairing_from_recent_pairing_beacon() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        tracker.seed_connected_generic(&[], 1_000);
+
+        // During pairing mode (before Windows adds device to paired list), user holds case open nearby
+        let mut pairing_pkt = sample_packet(0x2420, true, 1);
+        pairing_pkt.left.level = Some(90);
+        pairing_pkt.right.level = Some(80);
+        pairing_pkt.case.level = Some(60);
+
+        // Must NOT display while still unpaired
+        assert!(tracker
+            .ingest(0xAAAA, pairing_pkt, -42, 2_000, &settings, &[])
+            .is_none());
+        assert!(tracker.snapshot(2_000).is_none());
+
+        // 4 seconds later, pairing completes and device enters paired list (even if not yet connected)
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let hydrated = tracker
+            .hydrate_newly_paired(&paired, 6_000, &settings)
+            .expect("immediately hydrates battery from pairing-mode beacon");
+        assert_eq!(hydrated.snapshot.model_name, "洋的AirPods Pro");
+        assert_eq!(hydrated.snapshot.left.level, Some(90));
+        assert_eq!(hydrated.snapshot.right.level, Some(80));
+        assert_eq!(hydrated.snapshot.case.level, Some(60));
+        assert!(!hydrated.snapshot.case_cached);
+        assert!(!hydrated.should_popup);
+        assert!(hydrated.case_cache_dirty);
+
+        // Subsequent poll must not re-hydrate
+        assert!(tracker
+            .hydrate_newly_paired(&paired, 7_000, &settings)
+            .is_none());
+    }
+
+    #[test]
+    fn fast_sync_locks_ultra_close_connected_headset_immediately_while_blocking_distant_neighbor() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        tracker.trigger_fast_sync(1_000);
+
+        // Distant neighbor at -54 dBm does NOT get 1-frame fast-lock
+        let mut neighbor = sample_packet(0x2420, false, 1);
+        neighbor.left.level = Some(20);
+        neighbor.case = BatteryReading::UNAVAILABLE;
+        assert!(tracker
+            .ingest(0xBBBB, neighbor, -54, 1_200, &settings, &paired)
+            .is_none());
+
+        // User's ultra-close headset at -40 dBm locks immediately on the first frame!
+        let mut own = sample_packet(0x2420, false, 1);
+        own.left.level = Some(90);
+        own.case = BatteryReading::UNAVAILABLE;
+        let fast = tracker
+            .ingest(0xAAAA, own, -40, 1_400, &settings, &paired)
+            .expect("ultra-close headset locks immediately during fast-sync");
+        assert_eq!(fast.snapshot.left.level, Some(90));
     }
 }

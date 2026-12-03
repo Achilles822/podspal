@@ -94,6 +94,11 @@ export async function pairBluetoothDevice(
   return invoke<PairedAppleDevice[]>("pair_bluetooth_device", { deviceId });
 }
 
+export async function refreshBatteryNow(): Promise<PairedAppleDevice[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PairedAppleDevice[]>("refresh_battery_now");
+}
+
 export async function openBluetoothSettings(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_bluetooth_settings");
