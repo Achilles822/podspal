@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://achilles822.github.io/podspal/"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-PodsPal-0071E3?style=flat-square" alt="官网" /></a>
+  <a href="https://podspal.emptyset.site/"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-podspal.emptyset.site-0071E3?style=flat-square" alt="官网" /></a>
   <a href="https://github.com/Achilles822/podspal/releases/latest/download/PodsPal-Portable-x64.exe"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%E6%9C%80%E6%96%B0%E7%89%88-16A34A?style=flat-square&logo=windows11&logoColor=white" alt="下载 Windows 最新版" /></a>
   <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=flat-square&logo=tauri&logoColor=1E293B" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-Native%20BLE-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust" />

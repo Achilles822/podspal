@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://achilles822.github.io/podspal/"><img src="https://img.shields.io/badge/Website-PodsPal-0071E3?style=flat-square" alt="Website" /></a>
+  <a href="https://podspal.emptyset.site/"><img src="https://img.shields.io/badge/Website-podspal.emptyset.site-0071E3?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/Achilles822/podspal/releases/latest/download/PodsPal-Portable-x64.exe"><img src="https://img.shields.io/badge/Download-Windows%20x64-16A34A?style=flat-square&logo=windows11&logoColor=white" alt="Download Latest Windows Build" /></a>
   <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=flat-square&logo=tauri&logoColor=1E293B" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-Native%20BLE-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
