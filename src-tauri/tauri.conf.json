@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "popup",
+        "create": false,
         "title": "PodsPal Popup",
         "url": "index.html?window=popup",
         "width": 368,
@@ -29,6 +30,7 @@
       },
       {
         "label": "panel",
+        "create": false,
         "title": "PodsPal",
         "url": "index.html?window=panel",
         "width": 368,

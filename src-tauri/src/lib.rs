@@ -63,6 +63,63 @@ fn refocus_panel_if_visible(app: &AppHandle) {
     });
 }
 
+fn write_startup_log(path: &std::path::Path, msg: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, msg);
+}
+
+#[cfg(target_os = "windows")]
+fn current_desktop_name() -> String {
+    use std::ffi::c_void;
+
+    const UOI_NAME: i32 = 2;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetThreadDesktop(dw_thread_id: u32) -> *mut c_void;
+        fn GetUserObjectInformationW(
+            h_obj: *mut c_void,
+            n_index: i32,
+            pv_info: *mut c_void,
+            n_length: u32,
+            lpn_length_needed: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    unsafe {
+        let desk = GetThreadDesktop(GetCurrentThreadId());
+        if desk.is_null() {
+            return "unknown".to_string();
+        }
+        let mut buf = [0u16; 128];
+        let mut needed = 0u32;
+        if GetUserObjectInformationW(
+            desk,
+            UOI_NAME,
+            buf.as_mut_ptr() as *mut c_void,
+            (buf.len() * 2) as u32,
+            &mut needed,
+        ) != 0
+        {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            return String::from_utf16_lossy(&buf[..len]);
+        }
+    }
+    "unknown".to_string()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn current_desktop_name() -> String {
+    "default".to_string()
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -549,6 +606,43 @@ pub fn run() {
             });
 
             let handle = app.handle();
+            let startup_log_path = config_dir.join("startup.log");
+            let desktop = current_desktop_name();
+
+            for win_cfg in app.config().app.windows.iter() {
+                let mut last_err = None;
+                for attempt in 0..2 {
+                    match tauri::WebviewWindowBuilder::from_config(handle, win_cfg)
+                        .and_then(|b| b.build())
+                    {
+                        Ok(_) => {
+                            last_err = None;
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = Some(err);
+                            if attempt == 0 {
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                        }
+                    }
+                }
+                if let Some(err) = last_err {
+                    write_startup_log(
+                        &startup_log_path,
+                        &format!(
+                            "PodsPal startup failed\ndesktop={desktop}\nwindow={}\nerror={err}\n",
+                            win_cfg.label
+                        ),
+                    );
+                    return Err(Box::new(err));
+                }
+            }
+            write_startup_log(
+                &startup_log_path,
+                &format!("PodsPal started OK\ndesktop={desktop}\n"),
+            );
+
             if let Some(popup) = app.get_webview_window(POPUP_LABEL) {
                 configure_glass_window(&popup, true);
                 position_popup(&popup, initial_popup_pos);
