@@ -261,10 +261,26 @@ export function PanelView() {
   }
 
   const isLockedToCurrent =
-    snapshot !== null && settings.lockedModelId === snapshot.modelId;
+    snapshot !== null &&
+    snapshot.modelId !== 0 &&
+    settings.lockedModelId === snapshot.modelId;
 
   const primaryPaired =
     pairedDevices.find((d) => d.connected) ?? pairedDevices[0] ?? null;
+
+  const activePaired = snapshot
+    ? (snapshot.mac
+        ? pairedDevices.find((d) => d.mac === snapshot.mac)
+        : undefined) ??
+      (snapshot.modelId !== 0
+        ? pairedDevices.find(
+            (d) => d.modelId === snapshot.modelId && d.connected
+          ) ?? pairedDevices.find((d) => d.modelId === snapshot.modelId)
+        : pairedDevices.find((d) => d.name === snapshot.modelName)) ??
+      primaryPaired
+    : primaryPaired;
+
+  const pairedAppleCount = pairedDevices.filter((d) => d.isApple).length;
 
   const statusText =
     adapterStatus.status === "active"
@@ -414,7 +430,7 @@ export function PanelView() {
                           </div>
                           <div className="empty-title">暂未配对耳机</div>
                           <div className="empty-subtitle">
-                            配对你的 AirPods 或 Beats 后，开盖即可自动显示液态玻璃电量卡片。
+                            配对 AirPods、Beats 或其他蓝牙耳机后，连接或开盖即可自动显示液态玻璃电量卡片。
                           </div>
                           <div className="empty-actions">
                             <Button
@@ -434,14 +450,14 @@ export function PanelView() {
                               <span className="live-dot" />
                               <span className="popup-title">{snapshot.modelName}</span>
                             </div>
-                            {primaryPaired && (
+                            {activePaired && (
                               <Button
                                 variant="glass"
                                 size="sm"
-                                loading={busyMac === primaryPaired.mac}
-                                onClick={() => void handleToggleConnection(primaryPaired)}
+                                loading={busyMac === activePaired.mac}
+                                onClick={() => void handleToggleConnection(activePaired)}
                               >
-                                {primaryPaired.connected ? "断开" : "连接"}
+                                {activePaired.connected ? "断开" : "连接"}
                               </Button>
                             )}
                           </div>
@@ -483,7 +499,11 @@ export function PanelView() {
                           )}
 
                           <div className="device-meta-line">
-                            <span>{formatRssiLabel(snapshot.rssi)}</span>
+                            <span>
+                              {snapshot.rssi === 0
+                                ? "蓝牙已连接"
+                                : formatRssiLabel(snapshot.rssi)}
+                            </span>
                             <span>{formatRelativeTime(snapshot.lastSeenMs, nowMs)}</span>
                           </div>
                         </>
@@ -495,8 +515,10 @@ export function PanelView() {
                           <div className="empty-title">耳机未在附近</div>
                           <div className="empty-subtitle">
                             {primaryPaired
-                              ? `已绑定「${primaryPaired.name}」，靠近电脑并打开充电盒盖即可显示电量。`
-                              : "靠近电脑并打开充电盒盖即可显示电量。"}
+                              ? primaryPaired.isApple
+                                ? `已绑定「${primaryPaired.name}」，靠近电脑并打开充电盒盖即可显示电量。`
+                                : `已绑定「${primaryPaired.name}」，连接耳机后即可自动显示状态与电量。`
+                              : "靠近电脑开盖或连接蓝牙耳机即可显示电量。"}
                           </div>
                           {primaryPaired && (
                             <div className="empty-actions">
@@ -559,7 +581,11 @@ export function PanelView() {
                                   <div className="device-row-text">
                                     <span className="device-row-name">{dev.name}</span>
                                     <span className="device-row-sub">
-                                      {dev.connected ? "已连接" : "已配对 · 未连接"}
+                                      {dev.connected
+                                        ? dev.batteryLevel !== null
+                                          ? `已连接 · ${dev.batteryLevel}%`
+                                          : "已连接"
+                                        : "已配对 · 未连接"}
                                     </span>
                                   </div>
                                 </div>
@@ -602,7 +628,7 @@ export function PanelView() {
                         </div>
                       ) : (
                         <div className="pairing-hint">
-                          当前电脑还没有已配对的 AirPods 或 Beats 耳机。
+                          当前电脑还没有已配对的蓝牙耳机，支持 AirPods、Beats 及其他常见品牌。
                         </div>
                       )}
                     </Glass>
@@ -622,7 +648,7 @@ export function PanelView() {
                         </div>
 
                         <div className="pairing-hint">
-                          打开充电盒盖并长按背面设置按钮，直到状态指示灯呈白色闪烁。
+                          将耳机置于配对模式（如 AirPods 开盖长按背面按钮至白灯闪烁，或其他耳机长按电源键）。
                         </div>
 
                         {scanning ? (
@@ -725,7 +751,7 @@ export function PanelView() {
                         />
                       </div>
 
-                      {snapshot && pairedDevices.length > 1 && (
+                      {snapshot && snapshot.modelId !== 0 && pairedAppleCount > 1 && (
                         <div className="setting-row">
                           <div className="setting-label-group">
                             <span className="setting-label">仅响应当前机型</span>

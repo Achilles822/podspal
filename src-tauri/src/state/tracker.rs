@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ble::paired::PairedAppleDevice;
-use crate::models::{AppSettings, ParsedApplePacket, PodsSnapshot};
+use crate::models::{AppSettings, BatteryReading, ParsedApplePacket, PodsSnapshot};
 
 /// After this many milliseconds without packets from a paired device, clear active snapshot
 /// so the panel returns cleanly to its "耳机未在附近" state.
@@ -11,11 +11,20 @@ const CONFIRM_WINDOW_MS: u64 = 3_000;
 /// Minimum RSSI required when accepting an open-case packet from a currently-disconnected model,
 /// preventing nearby strangers wearing the same popular AirPods model from spoofing the panel.
 const DISCONNECTED_OPEN_CASE_MIN_RSSI: i16 = -58;
+/// Ambient glow accent used for brand-neutral third-party Bluetooth headphones.
+const GENERIC_ACCENT_HEX: &str = "#5E9EFF";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackerDecision {
     pub snapshot: PodsSnapshot,
     pub should_popup: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenericSyncOutcome {
+    NoChange,
+    Updated(TrackerDecision),
+    Cleared,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,7 +44,30 @@ struct DeviceHistory {
 pub struct DeviceTracker {
     current: Option<PodsSnapshot>,
     history_by_model: HashMap<u16, DeviceHistory>,
+    known_connected_generic: HashSet<String>,
     last_popup_ms: Option<u64>,
+}
+
+fn generic_snapshot(device: &PairedAppleDevice, now_ms: u64) -> PodsSnapshot {
+    PodsSnapshot {
+        mac: Some(device.mac.clone()),
+        model_id: 0,
+        model_name: device.name.clone(),
+        category: device.category,
+        is_single_unit: true,
+        left: BatteryReading {
+            level: device.battery_level,
+            charging: false,
+        },
+        right: BatteryReading::UNAVAILABLE,
+        case: BatteryReading::UNAVAILABLE,
+        lid_open: true,
+        lid_counter: 0,
+        accent_hex: GENERIC_ACCENT_HEX.to_string(),
+        rssi: 0,
+        last_seen_ms: now_ms,
+        is_live: true,
+    }
 }
 
 impl DeviceTracker {
@@ -51,11 +83,122 @@ impl DeviceTracker {
         Some(snap.clone())
     }
 
+    /// Seeds already-connected third-party Bluetooth headphones at startup without triggering
+    /// an unsolicited popup, so the tray panel displays their live status immediately.
+    pub fn seed_connected_generic(&mut self, paired_devices: &[PairedAppleDevice], now_ms: u64) {
+        self.known_connected_generic = paired_devices
+            .iter()
+            .filter(|d| !d.is_apple && d.connected)
+            .map(|d| d.mac.clone())
+            .collect();
+
+        if self.current.is_none() {
+            if let Some(dev) = paired_devices.iter().find(|d| !d.is_apple && d.connected) {
+                self.current = Some(generic_snapshot(dev, now_ms));
+            }
+        }
+    }
+
+    /// Synchronizes non-Apple Bluetooth headphones (Sony, Bose, Huawei, Xiaomi, etc.) based on
+    /// Windows Classic Bluetooth connection state and `DEVPKEY_Bluetooth_Battery`:
+    /// - Newly connected (`disconnected -> connected`): becomes active snapshot & triggers popup.
+    /// - Staying connected: keeps snapshot fresh (never expires) and updates native battery level.
+    /// - Disconnected: clears active generic snapshot if it was displayed.
+    pub fn sync_connected_generic(
+        &mut self,
+        paired_devices: &[PairedAppleDevice],
+        now_ms: u64,
+        settings: &AppSettings,
+    ) -> GenericSyncOutcome {
+        let connected_generic: Vec<&PairedAppleDevice> = paired_devices
+            .iter()
+            .filter(|d| !d.is_apple && d.connected)
+            .collect();
+
+        let next_macs: HashSet<String> = connected_generic.iter().map(|d| d.mac.clone()).collect();
+        let newly_connected = connected_generic
+            .iter()
+            .copied()
+            .find(|d| !self.known_connected_generic.contains(&d.mac));
+
+        self.known_connected_generic = next_macs;
+
+        // 1. A third-party headphone just transitioned disconnected -> connected: pop up!
+        if let Some(dev) = newly_connected {
+            let cooldown_ms = settings.cooldown_secs * 1000;
+            let cooldown_passed = match self.last_popup_ms {
+                None => true,
+                Some(last) => now_ms.saturating_sub(last) >= cooldown_ms,
+            };
+            if cooldown_passed {
+                self.last_popup_ms = Some(now_ms);
+            }
+            let snap = generic_snapshot(dev, now_ms);
+            self.current = Some(snap.clone());
+            return GenericSyncOutcome::Updated(TrackerDecision {
+                snapshot: snap,
+                should_popup: cooldown_passed,
+            });
+        }
+
+        // 2. If currently showing a generic snapshot, refresh it or clear it on disconnect.
+        if let Some(curr) = self.current.as_mut() {
+            if curr.model_id == 0 {
+                if let Some(dev) = connected_generic
+                    .iter()
+                    .copied()
+                    .find(|d| curr.mac.as_deref() == Some(d.mac.as_str()))
+                {
+                    let changed = curr.left.level != dev.battery_level
+                        || curr.model_name != dev.name
+                        || curr.category != dev.category;
+                    curr.last_seen_ms = now_ms;
+                    curr.left.level = dev.battery_level;
+                    curr.model_name = dev.name.clone();
+                    curr.category = dev.category;
+                    if changed {
+                        return GenericSyncOutcome::Updated(TrackerDecision {
+                            snapshot: curr.clone(),
+                            should_popup: false,
+                        });
+                    }
+                    return GenericSyncOutcome::NoChange;
+                }
+
+                // Displayed generic headset disconnected: switch to another connected generic or clear.
+                if let Some(fallback) = connected_generic.first().copied() {
+                    let snap = generic_snapshot(fallback, now_ms);
+                    self.current = Some(snap.clone());
+                    return GenericSyncOutcome::Updated(TrackerDecision {
+                        snapshot: snap,
+                        should_popup: false,
+                    });
+                }
+                self.current = None;
+                return GenericSyncOutcome::Cleared;
+            }
+        }
+
+        // 3. No active Apple snapshot right now, but a generic headset is connected: display quietly.
+        if self.current.is_none() {
+            if let Some(dev) = connected_generic.first().copied() {
+                let snap = generic_snapshot(dev, now_ms);
+                self.current = Some(snap.clone());
+                return GenericSyncOutcome::Updated(TrackerDecision {
+                    snapshot: snap,
+                    should_popup: false,
+                });
+            }
+        }
+
+        GenericSyncOutcome::NoChange
+    }
+
     /// Processes an incoming BLE advertisement packet and returns an updated snapshot plus
     /// whether the popup window should be triggered.
     ///
     /// Anti-stranger & anti-false-popup rules:
-    /// 1. Only accept packets whose `model_id` exists in `paired_devices`.
+    /// 1. Only accept packets whose `model_id` exists in paired Apple devices.
     /// 2. If the paired device is currently DISCONNECTED from Windows, ignore earbud-only /
     ///    weak packets (e.g. a neighbor wearing the same AirPods Pro 2 model at -63 dBm);
     ///    only accept a close-range open-case packet with valid case battery (`>= -58 dBm`).
@@ -71,7 +214,7 @@ impl DeviceTracker {
     ) -> Option<TrackerDecision> {
         let matching_paired: Vec<&PairedAppleDevice> = paired_devices
             .iter()
-            .filter(|d| d.model_id == packet.model_id)
+            .filter(|d| d.is_apple && d.model_id == packet.model_id)
             .collect();
         if matching_paired.is_empty() {
             return None;
@@ -84,12 +227,13 @@ impl DeviceTracker {
         }
 
         let is_connected = matching_paired.iter().any(|d| d.connected);
-        let preferred_name = matching_paired
+        let preferred_device = matching_paired
             .iter()
             .find(|d| d.connected)
             .or_else(|| matching_paired.first())
-            .map(|d| d.name.as_str())
-            .unwrap_or_default();
+            .copied();
+        let preferred_name = preferred_device.map(|d| d.name.as_str()).unwrap_or_default();
+        let preferred_mac = preferred_device.map(|d| d.mac.clone());
 
         if is_connected {
             if rssi < settings.rssi_threshold {
@@ -189,7 +333,7 @@ impl DeviceTracker {
             self.last_popup_ms = Some(now_ms);
         }
 
-        let snapshot = PodsSnapshot::from_packet(packet, rssi, now_ms);
+        let snapshot = PodsSnapshot::from_packet(packet, preferred_mac, rssi, now_ms);
         self.current = Some(snapshot.clone());
 
         Some(TrackerDecision {
@@ -211,12 +355,21 @@ impl DeviceTracker {
         false
     }
 
-    /// Clears current snapshot if its model is no longer present in `paired_devices`.
+    /// Clears current snapshot if its paired device is no longer present in `paired_devices`.
     pub fn prune_unpaired(&mut self, paired_devices: &[PairedAppleDevice]) -> bool {
         let Some(snap) = self.current.as_ref() else {
             return false;
         };
-        if !paired_devices.iter().any(|d| d.model_id == snap.model_id) {
+        let still_paired = if snap.model_id == 0 {
+            paired_devices
+                .iter()
+                .any(|d| !d.is_apple && snap.mac.as_deref() == Some(d.mac.as_str()))
+        } else {
+            paired_devices
+                .iter()
+                .any(|d| d.is_apple && d.model_id == snap.model_id)
+        };
+        if !still_paired {
             self.current = None;
             return true;
         }
@@ -238,8 +391,32 @@ mod tests {
                 model_id: id,
                 name: name.to_string(),
                 connected,
+                is_apple: id != 0,
+                category: if id != 0 {
+                    HeadphoneCategory::AirPodsPro
+                } else {
+                    HeadphoneCategory::GenericOverEar
+                },
+                battery_level: None,
             })
             .collect()
+    }
+
+    fn generic_device(
+        mac: &str,
+        name: &str,
+        connected: bool,
+        battery_level: Option<u8>,
+    ) -> PairedAppleDevice {
+        PairedAppleDevice {
+            mac: mac.to_string(),
+            model_id: 0,
+            name: name.to_string(),
+            connected,
+            is_apple: false,
+            category: HeadphoneCategory::GenericOverEar,
+            battery_level,
+        }
     }
 
     fn sample_packet(model_id: u16, lid_open: bool, lid_counter: u8) -> ParsedApplePacket {
@@ -302,6 +479,7 @@ mod tests {
             .expect("close open case accepted");
         assert!(!d1.should_popup);
         assert_eq!(d1.snapshot.model_name, "洋的AirPods Pro");
+        assert_eq!(d1.snapshot.mac.as_deref(), Some("40B3FA120900"));
 
         let d2 = tracker
             .ingest(sample_packet(0x2420, true, 2), -48, 1_150, &settings, &paired)
@@ -380,5 +558,52 @@ mod tests {
         assert!(tracker.expire_stale(35_000));
         assert!(tracker.snapshot(35_000).is_none());
         assert!(!tracker.expire_stale(40_000));
+    }
+
+    #[test]
+    fn pops_up_on_generic_headphone_connect_refreshes_battery_and_clears_on_disconnect() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+
+        // Initially disconnected
+        let disconnected = vec![generic_device("AA11BB22CC33", "WH-1000XM5", false, None)];
+        tracker.seed_connected_generic(&disconnected, 1_000);
+        assert!(tracker.snapshot(1_000).is_none());
+
+        // Transitions to connected -> pops up with battery 85%
+        let connected = vec![generic_device("AA11BB22CC33", "WH-1000XM5", true, Some(85))];
+        let outcome = tracker.sync_connected_generic(&connected, 5_000, &settings);
+        let GenericSyncOutcome::Updated(decision) = outcome else {
+            panic!("expected Updated decision on generic connect");
+        };
+        assert!(decision.should_popup);
+        assert_eq!(decision.snapshot.model_name, "WH-1000XM5");
+        assert_eq!(decision.snapshot.category, HeadphoneCategory::GenericOverEar);
+        assert_eq!(decision.snapshot.left.level, Some(85));
+        assert_eq!(decision.snapshot.mac.as_deref(), Some("AA11BB22CC33"));
+
+        // Polling with same battery stays fresh (no popup, no stale expiry)
+        assert_eq!(
+            tracker.sync_connected_generic(&connected, 25_000, &settings),
+            GenericSyncOutcome::NoChange
+        );
+        assert!(!tracker.expire_stale(30_000));
+
+        // Battery drops to 80% -> silent update
+        let drained = vec![generic_device("AA11BB22CC33", "WH-1000XM5", true, Some(80))];
+        let GenericSyncOutcome::Updated(updated) =
+            tracker.sync_connected_generic(&drained, 35_000, &settings)
+        else {
+            panic!("expected silent battery update");
+        };
+        assert!(!updated.should_popup);
+        assert_eq!(updated.snapshot.left.level, Some(80));
+
+        // Disconnected -> clears immediately
+        assert_eq!(
+            tracker.sync_connected_generic(&disconnected, 40_000, &settings),
+            GenericSyncOutcome::Cleared
+        );
+        assert!(tracker.snapshot(40_000).is_none());
     }
 }

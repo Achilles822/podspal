@@ -1,6 +1,12 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::apple::APPLE_COMPANY_ID;
+use crate::models::HeadphoneCategory;
+use crate::protocol::apple::{category_for_apple_model, APPLE_COMPANY_ID};
+
+/// Bluetooth SIG Major Device Class for Audio/Video devices (bits 8..=12 of CoD).
+const COD_MAJOR_AUDIO_VIDEO: u32 = 0x04;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +16,10 @@ pub struct PairedAppleDevice {
     pub model_id: u16,
     pub name: String,
     pub connected: bool,
+    pub is_apple: bool,
+    pub category: HeadphoneCategory,
+    /// Native Windows Bluetooth battery level (`DEVPKEY_Bluetooth_Battery`, 0..=100), if reported.
+    pub battery_level: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +46,70 @@ pub fn parse_mac_hex(raw: &str) -> Option<u64> {
 
 pub fn format_mac_hex(mac: u64) -> String {
     format!("{mac:012X}")
+}
+
+/// Returns true if a Bluetooth Class of Device (CoD) represents an Audio/Video peripheral
+/// (headphones, earbuds, headsets, speakers), filtering out mice, keyboards, phones, etc.
+pub fn is_audio_cod(cod: u32) -> bool {
+    ((cod >> 8) & 0x1F) == COD_MAJOR_AUDIO_VIDEO
+}
+
+/// Infers an appropriate universal 3D silhouette for third-party Bluetooth headphones.
+pub fn classify_generic_headphone(name: &str, cod: u32) -> HeadphoneCategory {
+    let lower = name.to_ascii_lowercase();
+    let over_ear_keywords = [
+        "wh-",
+        "quietcomfort",
+        "qc ",
+        "qc45",
+        "qc35",
+        "qc ultra",
+        "headphone",
+        "over-ear",
+        "studio",
+        "solo",
+        "momentum",
+        "major",
+        "monitor",
+        "space q",
+        "space one",
+        "hd 4",
+        "hd 5",
+        "hd 6",
+        "xm4",
+        "xm5",
+        "xm6",
+        "头戴",
+    ];
+    let earbuds_keywords = [
+        "wf-",
+        "buds",
+        "freebuds",
+        "pods",
+        "tws",
+        "ear(",
+        "ear ",
+        "linkbuds",
+        "liberty",
+        "air ",
+        "enc",
+        "入耳",
+    ];
+
+    if earbuds_keywords.iter().any(|k| lower.contains(k)) {
+        return HeadphoneCategory::GenericBuds;
+    }
+    if over_ear_keywords.iter().any(|k| lower.contains(k)) {
+        return HeadphoneCategory::GenericOverEar;
+    }
+
+    // Fallback to CoD minor class: 0x06 is Headphones (often over-ear), others default to buds.
+    let minor = (cod >> 2) & 0x3F;
+    if minor == 0x06 {
+        HeadphoneCategory::GenericOverEar
+    } else {
+        HeadphoneCategory::GenericBuds
+    }
 }
 
 /// Decodes a null-terminated UTF-8 device name stored as `REG_BINARY` in BTHPORT.
@@ -71,8 +145,101 @@ fn query_connection_status(mac: u64) -> bool {
     connected
 }
 
-/// Queries Windows' paired Bluetooth device registry (`BTHPORT\Parameters\Devices`) for Apple
-/// devices (`VID == 0x004C`) and enriches each with live Classic Bluetooth connection status.
+/// Queries Windows PnP Bluetooth nodes for `DEVPKEY_Bluetooth_Battery`
+/// (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`), returning a map of uppercase 12-hex MAC -> 0..=100%.
+#[cfg(target_os = "windows")]
+fn load_windows_bluetooth_batteries() -> HashMap<String, u8> {
+    use std::mem::size_of;
+    use windows::core::{GUID, PCWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInstanceIdW, SetupDiGetDevicePropertyW, DIGCF_ALLCLASSES, DIGCF_PRESENT,
+        SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Devices::Properties::DEVPROPTYPE;
+    use windows::Win32::Foundation::DEVPROPKEY;
+
+    const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5),
+        pid: 2,
+    };
+
+    let mut batteries = HashMap::new();
+    let enumerator: Vec<u16> = "BTHENUM\0".encode_utf16().collect();
+
+    unsafe {
+        let Ok(dev_info) = SetupDiGetClassDevsW(
+            None,
+            PCWSTR(enumerator.as_ptr()),
+            None,
+            DIGCF_PRESENT | DIGCF_ALLCLASSES,
+        ) else {
+            return batteries;
+        };
+
+        let mut index = 0u32;
+        loop {
+            let mut dev_data = SP_DEVINFO_DATA {
+                cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInfo(dev_info, index, &mut dev_data).is_err() {
+                break;
+            }
+            index += 1;
+
+            let mut prop_type = DEVPROPTYPE::default();
+            let mut buf = [0u8; 4];
+            let mut req_size = 0u32;
+            if SetupDiGetDevicePropertyW(
+                dev_info,
+                &dev_data,
+                &DEVPKEY_BLUETOOTH_BATTERY,
+                &mut prop_type,
+                Some(&mut buf),
+                Some(&mut req_size),
+                0,
+            )
+            .is_err()
+            {
+                continue;
+            }
+
+            let pct = buf[0];
+            if pct > 100 {
+                continue;
+            }
+
+            let mut id_buf = [0u16; 512];
+            if SetupDiGetDeviceInstanceIdW(dev_info, &dev_data, Some(&mut id_buf), None).is_ok() {
+                let len = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
+                let instance_id = String::from_utf16_lossy(&id_buf[..len]).to_ascii_uppercase();
+                if let Some(mac) = extract_mac_from_instance_id(&instance_id) {
+                    batteries.insert(mac, pct);
+                }
+            }
+        }
+
+        let _ = SetupDiDestroyDeviceInfoList(dev_info);
+    }
+
+    batteries
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn extract_mac_from_instance_id(instance_id: &str) -> Option<String> {
+    // Handles both `DEV_40B3FA12093A\...` and `...&40B3FA12093A_C00000000`
+    for token in instance_id.split(['\\', '&', '_']) {
+        if token.len() == 12 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(token.to_ascii_uppercase());
+        }
+    }
+    None
+}
+
+/// Queries Windows' paired Bluetooth device registry (`BTHPORT\Parameters\Devices`) for all
+/// paired audio headphones/headsets (Apple AirPods/Beats + third-party brands), enriched with
+/// live Classic Bluetooth connection status and Windows native battery levels.
 #[cfg(target_os = "windows")]
 pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
     use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -86,6 +253,8 @@ pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
         return result;
     };
 
+    let native_batteries = load_windows_bluetooth_batteries();
+
     for subkey_name in devices_key.enum_keys().flatten() {
         let Some(mac_u64) = parse_mac_hex(&subkey_name) else {
             continue;
@@ -93,30 +262,67 @@ pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
         let Ok(dev_key) = devices_key.open_subkey(&subkey_name) else {
             continue;
         };
+
         let vid: u32 = dev_key.get_value("VID").unwrap_or(0);
         let pid: u32 = dev_key.get_value("PID").unwrap_or(0);
-        if vid != u32::from(APPLE_COMPANY_ID) || pid == 0 || pid > u32::from(u16::MAX) {
+        let cod: u32 = dev_key.get_value("COD").unwrap_or(0);
+
+        let is_apple = vid == u32::from(APPLE_COMPANY_ID) && pid != 0 && pid <= u32::from(u16::MAX);
+        let is_audio = is_audio_cod(cod);
+
+        if !is_apple && !is_audio {
             continue;
         }
 
-        let model_id = pid_to_ble_model_id(pid as u16);
+        let model_id = if is_apple {
+            pid_to_ble_model_id(pid as u16)
+        } else {
+            0
+        };
+
         let friendly = dev_key
             .get_raw_value("Name")
             .ok()
             .and_then(|val| decode_bt_name(&val.bytes))
-            .unwrap_or_else(|| format!("Apple Audio ({model_id:#06X})"));
+            .unwrap_or_else(|| {
+                if is_apple {
+                    format!("Apple Audio ({model_id:#06X})")
+                } else {
+                    "蓝牙耳机".to_string()
+                }
+            });
 
+        let category = if is_apple {
+            category_for_apple_model(model_id)
+        } else {
+            classify_generic_headphone(&friendly, cod)
+        };
+
+        let mac_hex = format_mac_hex(mac_u64);
         let connected = query_connection_status(mac_u64);
+        let battery_level = if connected {
+            native_batteries.get(&mac_hex).copied()
+        } else {
+            None
+        };
 
         result.push(PairedAppleDevice {
-            mac: format_mac_hex(mac_u64),
+            mac: mac_hex,
             model_id,
             name: friendly,
             connected,
+            is_apple,
+            category,
+            battery_level,
         });
     }
 
-    result.sort_by(|a, b| b.connected.cmp(&a.connected).then_with(|| a.name.cmp(&b.name)));
+    result.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.is_apple.cmp(&a.is_apple))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     result
 }
 
@@ -143,6 +349,44 @@ mod tests {
         assert_eq!(format_mac_hex(mac), "40B3FA12093A");
         assert_eq!(parse_mac_hex("40:B3:FA:12:09:3A"), Some(0x40B3_FA12_093A));
         assert_eq!(parse_mac_hex("invalid"), None);
+    }
+
+    #[test]
+    fn identifies_audio_cod_and_rejects_mouse_or_phone() {
+        assert!(is_audio_cod(0x240418)); // AirPods Pro / Headphones (Major 0x04)
+        assert!(!is_audio_cod(0x002580)); // Bluetooth Mouse (Major 0x05)
+        assert!(!is_audio_cod(0x5A020C)); // Smartphone (Major 0x02)
+    }
+
+    #[test]
+    fn classifies_third_party_headphone_silhouettes() {
+        assert_eq!(
+            classify_generic_headphone("WH-1000XM5", 0x240404),
+            HeadphoneCategory::GenericOverEar
+        );
+        assert_eq!(
+            classify_generic_headphone("Bose QC Ultra", 0x240404),
+            HeadphoneCategory::GenericOverEar
+        );
+        assert_eq!(
+            classify_generic_headphone("WF-1000XM5", 0x240418),
+            HeadphoneCategory::GenericBuds
+        );
+        assert_eq!(
+            classify_generic_headphone("HUAWEI FreeBuds Pro 3", 0x240418),
+            HeadphoneCategory::GenericBuds
+        );
+    }
+
+    #[test]
+    fn extracts_mac_from_bthenum_instance_ids() {
+        assert_eq!(
+            extract_mac_from_instance_id(
+                r"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_VID&0001004C_PID&2024\A&23BBD61F&0&40B3FA12093A_C00000000"
+            )
+            .as_deref(),
+            Some("40B3FA12093A")
+        );
     }
 
     #[test]

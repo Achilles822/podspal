@@ -130,6 +130,10 @@ fn lookup_model(model_id: u16) -> ModelDescriptor {
     }
 }
 
+pub fn category_for_apple_model(model_id: u16) -> HeadphoneCategory {
+    lookup_model(model_id).category
+}
+
 fn color_accent_override(color_code: u8, default_accent: &'static str) -> &'static str {
     match color_code {
         0x01 => "#8E8E93", // Black / Midnight

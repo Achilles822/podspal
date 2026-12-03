@@ -6,17 +6,41 @@ import { PanelView } from "./PanelView";
 const mockGetPaired = vi.fn();
 const mockUpdateSettings = vi.fn(async (s) => s);
 const mockConnect = vi.fn(async () => [
-  { mac: "40B3FA12093A", modelId: 0x2420, name: "洋的AirPods Pro", connected: true },
+  {
+    mac: "40B3FA12093A",
+    modelId: 0x2420,
+    name: "洋的AirPods Pro",
+    connected: true,
+    isApple: true,
+    category: "air-pods-pro",
+    batteryLevel: null,
+  },
 ]);
 const mockDisconnect = vi.fn(async () => [
-  { mac: "40B3FA12093A", modelId: 0x2420, name: "洋的AirPods Pro", connected: false },
+  {
+    mac: "40B3FA12093A",
+    modelId: 0x2420,
+    name: "洋的AirPods Pro",
+    connected: false,
+    isApple: true,
+    category: "air-pods-pro",
+    batteryLevel: null,
+  },
 ]);
 const mockUnpair = vi.fn(async () => []);
 const mockScan = vi.fn(async () => [
   { id: "bt-1", name: "AirPods 4", isAppleAudio: true },
 ]);
 const mockPair = vi.fn(async () => [
-  { mac: "AA11BB22CC33", modelId: 0x1920, name: "AirPods 4", connected: true },
+  {
+    mac: "AA11BB22CC33",
+    modelId: 0x1920,
+    name: "AirPods 4",
+    connected: true,
+    isApple: true,
+    category: "air-pods",
+    batteryLevel: null,
+  },
 ]);
 
 vi.mock("../lib/tauri", () => ({
@@ -76,6 +100,9 @@ describe("PanelView", () => {
         modelId: 0x2420,
         name: "洋的AirPods Pro",
         connected: false,
+        isApple: true,
+        category: "air-pods-pro",
+        batteryLevel: null,
       },
     ]);
     render(<PanelView />);
@@ -109,5 +136,25 @@ describe("PanelView", () => {
         expect.objectContaining({ launchAtStartup: true })
       );
     });
+  });
+
+  it("displays third-party Bluetooth headphones with native Windows battery level", async () => {
+    mockGetPaired.mockResolvedValue([
+      {
+        mac: "112233445566",
+        modelId: 0,
+        name: "WH-1000XM5",
+        connected: true,
+        isApple: false,
+        category: "generic-over-ear",
+        batteryLevel: 85,
+      },
+    ]);
+    render(<PanelView />);
+
+    await screen.findByText("耳机未在附近");
+    fireEvent.click(screen.getByRole("button", { name: "设备管理" }));
+    expect(await screen.findByText("WH-1000XM5")).toBeInTheDocument();
+    expect(screen.getByText("已连接 · 85%")).toBeInTheDocument();
   });
 });

@@ -8,6 +8,8 @@ pub enum HeadphoneCategory {
     AirPodsMax,
     BeatsBuds,
     BeatsOverEar,
+    GenericBuds,
+    GenericOverEar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +46,8 @@ pub struct ParsedApplePacket {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PodsSnapshot {
+    /// Optional 12-char uppercase MAC address of the matched Windows paired device.
+    pub mac: Option<String>,
     pub model_id: u16,
     pub model_name: String,
     pub category: HeadphoneCategory,
@@ -60,8 +64,14 @@ pub struct PodsSnapshot {
 }
 
 impl PodsSnapshot {
-    pub fn from_packet(packet: ParsedApplePacket, rssi: i16, last_seen_ms: u64) -> Self {
+    pub fn from_packet(
+        packet: ParsedApplePacket,
+        mac: Option<String>,
+        rssi: i16,
+        last_seen_ms: u64,
+    ) -> Self {
         Self {
+            mac,
             model_id: packet.model_id,
             model_name: packet.model_name,
             category: packet.category,

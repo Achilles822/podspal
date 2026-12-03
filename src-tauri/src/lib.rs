@@ -20,7 +20,7 @@ use crate::ble::paired::{load_paired_apple_devices, DiscoveredDevice, PairedAppl
 use crate::ble::watcher::BleWatcherHandle;
 use crate::models::{AdapterStatus, AppSettings, ParsedApplePacket, PodsSnapshot};
 use crate::settings::{load_settings, save_settings};
-use crate::state::tracker::DeviceTracker;
+use crate::state::tracker::{DeviceTracker, GenericSyncOutcome};
 use crate::window::manager::{
     configure_glass_window, hide_panel, hide_popup, position_panel, position_popup, show_panel,
     show_popup_no_activate, toggle_panel, PANEL_LABEL, POPUP_LABEL,
@@ -111,14 +111,41 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
     }
 
     // If an unpaired headset was previously displayed, clear it immediately.
-    let pruned = state
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+
+    let (pruned, generic_outcome) = state
         .tracker
         .lock()
-        .map(|mut t| t.prune_unpaired(&latest))
-        .unwrap_or(false);
-    if pruned {
-        update_tray_tooltip(app, None);
-        let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+        .map(|mut t| {
+            let pruned = t.prune_unpaired(&latest);
+            let outcome = t.sync_connected_generic(&latest, now_ms(), &settings);
+            (pruned, outcome)
+        })
+        .unwrap_or((false, GenericSyncOutcome::NoChange));
+
+    match generic_outcome {
+        GenericSyncOutcome::Updated(decision) => {
+            update_tray_tooltip(app, Some(&decision.snapshot));
+            let _ = app.emit(EVENT_STATE_UPDATED, Some(&decision.snapshot));
+            if decision.should_popup {
+                let _ = app.emit(EVENT_POPUP_TRIGGER, &decision.snapshot);
+                show_popup_no_activate(app, settings.popup_position);
+            }
+        }
+        GenericSyncOutcome::Cleared => {
+            update_tray_tooltip(app, None);
+            let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+        }
+        GenericSyncOutcome::NoChange => {
+            if pruned {
+                update_tray_tooltip(app, None);
+                let _ = app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+            }
+        }
     }
 
     latest
@@ -411,9 +438,11 @@ pub fn run() {
             let initial_autostart = loaded_settings.launch_at_startup;
             let initial_popup_pos = loaded_settings.popup_position;
             let initial_paired = load_paired_apple_devices();
+            let mut initial_tracker = DeviceTracker::new();
+            initial_tracker.seed_connected_generic(&initial_paired, now_ms());
 
             app.manage(AppState {
-                tracker: Mutex::new(DeviceTracker::new()),
+                tracker: Mutex::new(initial_tracker),
                 settings: Mutex::new(loaded_settings),
                 settings_path,
                 adapter_status: Mutex::new(AdapterStatus::Unavailable),

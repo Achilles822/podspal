@@ -79,4 +79,25 @@ describe("PopupCard", () => {
     expect(screen.getByText("70%")).toBeInTheDocument();
     expect(screen.queryByText("充电盒")).not.toBeInTheDocument();
   });
+
+  it("renders universal brand-neutral artwork and battery for third-party headphones", () => {
+    const sonySnap: PodsSnapshot = {
+      ...sampleAirPodsPro,
+      mac: "112233445566",
+      modelId: 0,
+      modelName: "WH-1000XM5",
+      category: "generic-over-ear",
+      isSingleUnit: true,
+      left: { level: 85, charging: false },
+      right: { level: null, charging: false },
+      case: { level: null, charging: false },
+      rssi: 0,
+    };
+
+    render(<PopupCard snapshot={sonySnap} connected={true} />);
+
+    expect(screen.getByText("WH-1000XM5")).toBeInTheDocument();
+    expect(screen.getByText("85%")).toBeInTheDocument();
+    expect(screen.getByLabelText("Bluetooth Over-Ear Headphones")).toBeInTheDocument();
+  });
 });

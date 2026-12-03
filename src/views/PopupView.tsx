@@ -114,8 +114,14 @@ export function PopupView() {
   }
 
   const matchedDevice =
-    pairedDevices.find((d) => d.modelId === snapshot.modelId && d.connected) ??
-    pairedDevices.find((d) => d.modelId === snapshot.modelId) ??
+    (snapshot.mac
+      ? pairedDevices.find((d) => d.mac === snapshot.mac)
+      : undefined) ??
+    (snapshot.modelId !== 0
+      ? pairedDevices.find(
+          (d) => d.modelId === snapshot.modelId && d.connected
+        ) ?? pairedDevices.find((d) => d.modelId === snapshot.modelId)
+      : pairedDevices.find((d) => d.name === snapshot.modelName)) ??
     null;
 
   async function handleToggleConnect() {

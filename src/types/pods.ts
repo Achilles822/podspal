@@ -3,7 +3,9 @@ export type HeadphoneCategory =
   | "air-pods-pro"
   | "air-pods-max"
   | "beats-buds"
-  | "beats-over-ear";
+  | "beats-over-ear"
+  | "generic-buds"
+  | "generic-over-ear";
 
 export interface BatteryReading {
   level: number | null;
@@ -11,6 +13,7 @@ export interface BatteryReading {
 }
 
 export interface PodsSnapshot {
+  mac?: string | null;
   modelId: number;
   modelName: string;
   category: HeadphoneCategory;
@@ -42,6 +45,9 @@ export interface PairedAppleDevice {
   modelId: number;
   name: string;
   connected: boolean;
+  isApple: boolean;
+  category: HeadphoneCategory;
+  batteryLevel: number | null;
 }
 
 export interface DiscoveredDevice {
