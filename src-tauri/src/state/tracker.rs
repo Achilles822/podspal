@@ -11,6 +11,20 @@ const CONFIRM_WINDOW_MS: u64 = 3_000;
 /// Minimum RSSI required when accepting an open-case packet from a currently-disconnected model,
 /// preventing nearby strangers wearing the same popular AirPods model from spoofing the panel.
 const DISCONNECTED_OPEN_CASE_MIN_RSSI: i16 = -58;
+/// Minimum RSSI for a high-confidence close-range open-case lock / takeover.
+const CLOSE_CASE_LOCK_MIN_RSSI: i16 = -55;
+/// Minimum RSSI for a new BLE address to override an already case-verified locked address.
+const CASE_OVERRIDE_MIN_RSSI: i16 = -48;
+/// How long a locked BLE address is held against rival same-model transmitters.
+const ADDR_HOLD_MS: u64 = 20_000;
+/// Cold-start election window for earbud-only packets so the closest transmitter wins.
+const ELECTION_WINDOW_MS: u64 = 1_200;
+/// Active candidate retention window for RSSI comparison during election.
+const CANDIDATE_TTL_MS: u64 = 5_000;
+/// Window within which sudden >= 30% earbud battery jumps from a different BLE address are
+/// rejected as a neighboring stranger's same-model headset (not an RPA rotation).
+const BATTERY_CONTINUITY_WINDOW_MS: u64 = 600_000;
+const MAX_CONTINUITY_BATTERY_DELTA: u8 = 20;
 /// Ambient glow accent used for brand-neutral third-party Bluetooth headphones.
 const GENERIC_ACCENT_HEX: &str = "#5E9EFF";
 
@@ -40,10 +54,117 @@ struct DeviceHistory {
     pending_open: Option<PendingOpen>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CandidateAddr {
+    ema_rssi: f32,
+    first_seen_ms: u64,
+    last_seen_ms: u64,
+    frame_count: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LockedAddr {
+    ble_addr: u64,
+    last_seen_ms: u64,
+    case_verified: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VerifiedBattery {
+    left: Option<u8>,
+    right: Option<u8>,
+    seen_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct ModelSession {
+    locked: Option<LockedAddr>,
+    last_verified_battery: Option<VerifiedBattery>,
+    candidates: HashMap<u64, CandidateAddr>,
+    history_by_addr: HashMap<u64, DeviceHistory>,
+}
+
+impl ModelSession {
+    fn record_candidate(&mut self, ble_addr: u64, rssi: i16, now_ms: u64) -> CandidateAddr {
+        self.candidates
+            .retain(|_, c| now_ms.saturating_sub(c.last_seen_ms) <= CANDIDATE_TTL_MS * 3);
+
+        let entry = self
+            .candidates
+            .entry(ble_addr)
+            .and_modify(|c| {
+                if now_ms.saturating_sub(c.last_seen_ms) > CANDIDATE_TTL_MS {
+                    c.ema_rssi = f32::from(rssi);
+                    c.first_seen_ms = now_ms;
+                    c.frame_count = 1;
+                } else {
+                    c.ema_rssi = 0.4 * f32::from(rssi) + 0.6 * c.ema_rssi;
+                    c.frame_count = c.frame_count.saturating_add(1);
+                }
+                c.last_seen_ms = now_ms;
+            })
+            .or_insert(CandidateAddr {
+                ema_rssi: f32::from(rssi),
+                first_seen_ms: now_ms,
+                last_seen_ms: now_ms,
+                frame_count: 1,
+            });
+        *entry
+    }
+
+    fn is_strongest_recent(&self, ble_addr: u64, now_ms: u64) -> bool {
+        let Some(target) = self.candidates.get(&ble_addr) else {
+            return false;
+        };
+        for (&other_addr, other) in &self.candidates {
+            if other_addr == ble_addr {
+                continue;
+            }
+            if now_ms.saturating_sub(other.last_seen_ms) <= CANDIDATE_TTL_MS
+                && other.ema_rssi > target.ema_rssi + 1.5
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn passes_battery_continuity(&self, packet: &ParsedApplePacket, now_ms: u64) -> bool {
+        let Some(prev) = self.last_verified_battery else {
+            return true;
+        };
+        if now_ms.saturating_sub(prev.seen_ms) > BATTERY_CONTINUITY_WINDOW_MS {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (prev.left, packet.left.level) {
+            if a.abs_diff(b) > MAX_CONTINUITY_BATTERY_DELTA {
+                return false;
+            }
+        }
+        if let (Some(a), Some(b)) = (prev.right, packet.right.level) {
+            if a.abs_diff(b) > MAX_CONTINUITY_BATTERY_DELTA {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn update_verified_battery(&mut self, packet: &ParsedApplePacket, now_ms: u64) {
+        if packet.left.level.is_some() || packet.right.level.is_some() {
+            let prev = self.last_verified_battery;
+            self.last_verified_battery = Some(VerifiedBattery {
+                left: packet.left.level.or_else(|| prev.and_then(|p| p.left)),
+                right: packet.right.level.or_else(|| prev.and_then(|p| p.right)),
+                seen_ms: now_ms,
+            });
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct DeviceTracker {
     current: Option<PodsSnapshot>,
-    history_by_model: HashMap<u16, DeviceHistory>,
+    sessions_by_model: HashMap<u16, ModelSession>,
     known_connected_generic: HashSet<String>,
     last_popup_ms: Option<u64>,
 }
@@ -197,15 +318,19 @@ impl DeviceTracker {
     /// Processes an incoming BLE advertisement packet and returns an updated snapshot plus
     /// whether the popup window should be triggered.
     ///
-    /// Anti-stranger & anti-false-popup rules:
+    /// Anti-stranger, anti-crosstalk & anti-false-popup rules:
     /// 1. Only accept packets whose `model_id` exists in paired Apple devices.
     /// 2. If the paired device is currently DISCONNECTED from Windows, ignore earbud-only /
-    ///    weak packets (e.g. a neighbor wearing the same AirPods Pro 2 model at -63 dBm);
-    ///    only accept a close-range open-case packet with valid case battery (`>= -58 dBm`).
-    /// 3. If the paired device IS connected to Windows, accept packets meeting `rssi_threshold`.
-    /// 4. Require an explicit lid-open transition confirmed by 2 consecutive frames + cooldown.
+    ///    weak packets; only accept a close-range open-case packet with valid case battery.
+    /// 3. Track transmitters by BLE `ble_addr` (`BluetoothAddress`), locking onto the owned
+    ///    transmitter via close-range open-case confirmation or strongest-RSSI election so a
+    ///    colleague wearing the same AirPods model nearby never causes jumping/flickering.
+    /// 4. Enforce a battery continuity guard (rejecting sudden >= 30% jumps from a different
+    ///    BLE address without a close-range open-case confirmation).
+    /// 5. Require an explicit lid-open transition confirmed by 2 consecutive frames + cooldown.
     pub fn ingest(
         &mut self,
+        ble_addr: u64,
         mut packet: ParsedApplePacket,
         rssi: i16,
         now_ms: u64,
@@ -235,6 +360,9 @@ impl DeviceTracker {
         let preferred_name = preferred_device.map(|d| d.name.as_str()).unwrap_or_default();
         let preferred_mac = preferred_device.map(|d| d.mac.clone());
 
+        let has_valid_case_open =
+            !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
+
         if is_connected {
             if rssi < settings.rssi_threshold {
                 return None;
@@ -243,22 +371,108 @@ impl DeviceTracker {
             // Device is NOT connected to this PC: only accept close-range open-case packets
             // that include a valid charging-case reading, blocking strangers wearing the same model.
             let min_rssi = settings.rssi_threshold.max(DISCONNECTED_OPEN_CASE_MIN_RSSI);
-            let is_close_open_case =
-                !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
-            if !is_close_open_case || rssi < min_rssi {
+            if !has_valid_case_open || rssi < min_rssi {
                 return None;
             }
         }
+
+        let model_id = packet.model_id;
+        let session = self.sessions_by_model.entry(model_id).or_default();
+        let candidate = session.record_candidate(ble_addr, rssi, now_ms);
+        let is_close_case_open = has_valid_case_open && rssi >= CLOSE_CASE_LOCK_MIN_RSSI;
+
+        let accepted_transmitter = match session.locked {
+            Some(mut locked) if locked.ble_addr == ble_addr => {
+                locked.last_seen_ms = now_ms;
+                locked.case_verified |= is_close_case_open;
+                session.locked = Some(locked);
+                true
+            }
+            Some(locked) => {
+                let locked_still_active = now_ms.saturating_sub(locked.last_seen_ms) <= ADDR_HOLD_MS;
+                if locked_still_active {
+                    // While the owned transmitter is actively broadcasting, only allow a different
+                    // BLE address to take over on a confirmed close-range open-case event.
+                    let can_override_case = is_close_case_open
+                        && candidate.frame_count >= 2
+                        && (!locked.case_verified || rssi >= CASE_OVERRIDE_MIN_RSSI);
+                    if can_override_case {
+                        session.locked = Some(LockedAddr {
+                            ble_addr,
+                            last_seen_ms: now_ms,
+                            case_verified: true,
+                        });
+                        session.last_verified_battery = None;
+                        true
+                    } else {
+                        false
+                    }
+                } else if is_close_case_open {
+                    session.locked = Some(LockedAddr {
+                        ble_addr,
+                        last_seen_ms: now_ms,
+                        case_verified: true,
+                    });
+                    session.last_verified_battery = None;
+                    true
+                } else if session.passes_battery_continuity(&packet, now_ms)
+                    && candidate.frame_count >= 2
+                    && session.is_strongest_recent(ble_addr, now_ms)
+                {
+                    // Seamless handoff after BLE RPA rotation (consistent battery + strongest signal).
+                    session.locked = Some(LockedAddr {
+                        ble_addr,
+                        last_seen_ms: now_ms,
+                        case_verified: false,
+                    });
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                if is_close_case_open {
+                    session.locked = Some(LockedAddr {
+                        ble_addr,
+                        last_seen_ms: now_ms,
+                        case_verified: true,
+                    });
+                    session.last_verified_battery = None;
+                    true
+                } else if !session.passes_battery_continuity(&packet, now_ms) {
+                    false
+                } else {
+                    // Cold-start election for earbud-only packets: wait briefly so a closer
+                    // headset wins over a farther colleague who happened to broadcast first.
+                    let election_ready = candidate.frame_count >= 3
+                        || (candidate.frame_count >= 2
+                            && now_ms.saturating_sub(candidate.first_seen_ms)
+                                >= ELECTION_WINDOW_MS);
+                    if election_ready && session.is_strongest_recent(ble_addr, now_ms) {
+                        session.locked = Some(LockedAddr {
+                            ble_addr,
+                            last_seen_ms: now_ms,
+                            case_verified: false,
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+
+        if !accepted_transmitter {
+            return None;
+        }
+
+        session.update_verified_battery(&packet, now_ms);
 
         if !preferred_name.is_empty() {
             packet.model_name = preferred_name.to_string();
         }
 
-        let model_id = packet.model_id;
-        let has_valid_case_open =
-            !packet.is_single_unit && packet.lid_open && packet.case.level.is_some();
-
-        let confirmed_open_edge = match self.history_by_model.get_mut(&model_id) {
+        let confirmed_open_edge = match session.history_by_addr.get_mut(&ble_addr) {
             None => {
                 // If an unconnected paired device opens its case right next to the PC,
                 // start confirmation tracking so a real 2-frame lid-open can still pop up.
@@ -270,8 +484,8 @@ impl DeviceTracker {
                 } else {
                     None
                 };
-                self.history_by_model.insert(
-                    model_id,
+                session.history_by_addr.insert(
+                    ble_addr,
                     DeviceHistory {
                         last_lid_open: if pending.is_some() {
                             false
@@ -463,13 +677,13 @@ mod tests {
         stranger_earbud.case = BatteryReading::UNAVAILABLE;
 
         assert!(tracker
-            .ingest(stranger_earbud, -63, 1_000, &settings, &paired)
+            .ingest(0xBBBB, stranger_earbud, -63, 1_000, &settings, &paired)
             .is_none());
         assert!(tracker.snapshot(1_000).is_none());
 
         // Even with case battery, a distant packet (-63 dBm < -58 dBm) while disconnected is ignored
         assert!(tracker
-            .ingest(sample_packet(0x2420, true, 1), -63, 1_500, &settings, &paired)
+            .ingest(0xBBBB, sample_packet(0x2420, true, 1), -63, 1_500, &settings, &paired)
             .is_none());
     }
 
@@ -481,14 +695,14 @@ mod tests {
 
         // User opens their own charging case right beside PC (-48 dBm, valid case battery)
         let d1 = tracker
-            .ingest(sample_packet(0x2420, true, 2), -48, 1_000, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 2), -48, 1_000, &settings, &paired)
             .expect("close open case accepted");
         assert!(!d1.should_popup);
         assert_eq!(d1.snapshot.model_name, "洋的AirPods Pro");
         assert_eq!(d1.snapshot.mac.as_deref(), Some("40B3FA120900"));
 
         let d2 = tracker
-            .ingest(sample_packet(0x2420, true, 2), -48, 1_150, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 2), -48, 1_150, &settings, &paired)
             .expect("confirmed on 2nd frame");
         assert!(d2.should_popup);
     }
@@ -500,14 +714,103 @@ mod tests {
         let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
 
         assert!(tracker
-            .ingest(sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x1420, true, 1), -50, 1_000, &settings, &paired)
             .is_none());
 
+        // Cold-start closed-case/earbud packets elect after election window / 3 frames
+        assert!(tracker
+            .ingest(0xAAAA, sample_packet(0x2420, false, 1), -62, 1_200, &settings, &paired)
+            .is_none());
         let d = tracker
-            .ingest(sample_packet(0x2420, false, 1), -62, 1_200, &settings, &paired)
-            .expect("connected paired device accepted");
+            .ingest(0xAAAA, sample_packet(0x2420, false, 1), -62, 2_500, &settings, &paired)
+            .expect("connected paired device elected after window");
         assert_eq!(d.snapshot.model_name, "洋的AirPods Pro");
         assert!(!d.should_popup);
+    }
+
+    #[test]
+    fn blocks_neighbor_same_model_crosstalk_while_connected() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        // User's own AirPods Pro (0xAAAA) locks via close open-case (90% / 80% / 70%)
+        let own = tracker
+            .ingest(0xAAAA, sample_packet(0x2420, true, 1), -46, 1_000, &settings, &paired)
+            .expect("own headset locked");
+        assert_eq!(own.snapshot.left.level, Some(90));
+
+        // Neighbor wearing same model (0xBBBB) at -52 dBm with 20%/20%/-- must be rejected!
+        let mut neighbor = sample_packet(0x2420, true, 3);
+        neighbor.left.level = Some(20);
+        neighbor.right.level = Some(20);
+        neighbor.case = BatteryReading::UNAVAILABLE;
+
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -52, 2_000, &settings, &paired)
+            .is_none());
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -52, 3_500, &settings, &paired)
+            .is_none());
+        assert_eq!(tracker.snapshot(3_500).unwrap().left.level, Some(90));
+
+        // Even after user's headset is quiet for 25s (past ADDR_HOLD_MS), battery continuity
+        // rejects neighbor's impossible 90% -> 20% jump!
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -52, 28_000, &settings, &paired)
+            .is_none());
+        assert!(tracker
+            .ingest(0xBBBB, neighbor, -52, 30_000, &settings, &paired)
+            .is_none());
+
+        // When user's own headset rotates its BLE RPA (0xAAAA -> 0xCCCC) with continuous battery (80%/80%),
+        // tracker seamlessly hands off to 0xCCCC!
+        let mut rotated = sample_packet(0x2420, false, 1);
+        rotated.left.level = Some(80);
+        rotated.right.level = Some(80);
+        rotated.case = BatteryReading::UNAVAILABLE;
+        assert!(tracker
+            .ingest(0xCCCC, rotated.clone(), -47, 31_000, &settings, &paired)
+            .is_none());
+        let handed_off = tracker
+            .ingest(0xCCCC, rotated, -47, 31_400, &settings, &paired)
+            .expect("RPA rotation with continuous battery accepted");
+        assert_eq!(handed_off.snapshot.left.level, Some(80));
+    }
+
+    #[test]
+    fn cold_start_election_picks_closer_transmitter_over_earlier_neighbor() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+
+        let mut neighbor = sample_packet(0x2420, false, 1);
+        neighbor.left.level = Some(20);
+        neighbor.right.level = Some(20);
+        neighbor.case = BatteryReading::UNAVAILABLE;
+
+        let mut own = sample_packet(0x2420, false, 1);
+        own.left.level = Some(90);
+        own.right.level = Some(90);
+        own.case = BatteryReading::UNAVAILABLE;
+
+        // Neighbor broadcasts first at -54 dBm
+        assert!(tracker
+            .ingest(0xBBBB, neighbor.clone(), -54, 1_000, &settings, &paired)
+            .is_none());
+        // User's own headset broadcasts 200ms later at -44 dBm (10 dB closer)
+        assert!(tracker
+            .ingest(0xAAAA, own.clone(), -44, 1_200, &settings, &paired)
+            .is_none());
+        // Neighbor broadcasts again after 1.3s — rejected because 0xAAAA is stronger!
+        assert!(tracker
+            .ingest(0xBBBB, neighbor, -54, 2_300, &settings, &paired)
+            .is_none());
+        // User's own headset broadcasts again after election window — wins cleanly!
+        let elected = tracker
+            .ingest(0xAAAA, own, -44, 2_500, &settings, &paired)
+            .expect("closer transmitter wins cold-start election");
+        assert_eq!(elected.snapshot.left.level, Some(90));
     }
 
     #[test]
@@ -519,34 +822,36 @@ mod tests {
         };
         let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
 
-        tracker.ingest(sample_packet(0x2420, false, 1), -52, 1_000, &settings, &paired);
+        // Establish lock on 0xAAAA
+        tracker.ingest(0xAAAA, sample_packet(0x2420, false, 1), -52, 1_000, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, false, 1), -52, 2_300, &settings, &paired);
 
         let stray = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 2_000, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 2), -52, 3_000, &settings, &paired)
             .unwrap();
         assert!(!stray.should_popup);
-        tracker.ingest(sample_packet(0x2420, false, 1), -52, 2_200, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, false, 1), -52, 3_200, &settings, &paired);
 
         let open1 = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 5_000, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 2), -52, 5_000, &settings, &paired)
             .unwrap();
         assert!(!open1.should_popup);
         let open2 = tracker
-            .ingest(sample_packet(0x2420, true, 2), -52, 5_150, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 2), -52, 5_150, &settings, &paired)
             .unwrap();
         assert!(open2.should_popup);
 
-        tracker.ingest(sample_packet(0x2420, false, 2), -52, 8_000, &settings, &paired);
-        tracker.ingest(sample_packet(0x2420, true, 3), -52, 10_000, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, false, 2), -52, 8_000, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, true, 3), -52, 10_000, &settings, &paired);
         let suppressed = tracker
-            .ingest(sample_packet(0x2420, true, 3), -52, 10_150, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 3), -52, 10_150, &settings, &paired)
             .unwrap();
         assert!(!suppressed.should_popup);
 
-        tracker.ingest(sample_packet(0x2420, false, 3), -52, 20_500, &settings, &paired);
-        tracker.ingest(sample_packet(0x2420, true, 4), -52, 21_000, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, false, 3), -52, 20_500, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, true, 4), -52, 21_000, &settings, &paired);
         let reopened = tracker
-            .ingest(sample_packet(0x2420, true, 4), -52, 21_150, &settings, &paired)
+            .ingest(0xAAAA, sample_packet(0x2420, true, 4), -52, 21_150, &settings, &paired)
             .unwrap();
         assert!(reopened.should_popup);
     }
@@ -557,7 +862,7 @@ mod tests {
         let settings = AppSettings::default();
         let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
 
-        tracker.ingest(sample_packet(0x2420, true, 1), -55, 1_000, &settings, &paired);
+        tracker.ingest(0xAAAA, sample_packet(0x2420, true, 1), -50, 1_000, &settings, &paired);
         assert!(tracker.snapshot(20_000).is_some());
         assert!(!tracker.expire_stale(20_000));
 

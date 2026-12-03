@@ -127,7 +127,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn process_packet(app: &AppHandle, packet: ParsedApplePacket, rssi: i16) {
+fn process_packet(app: &AppHandle, ble_addr: u64, packet: ParsedApplePacket, rssi: i16) {
     let state = app.state::<AppState>();
     let settings = state
         .settings
@@ -144,7 +144,7 @@ fn process_packet(app: &AppHandle, packet: ParsedApplePacket, rssi: i16) {
         let Ok(mut tracker) = state.tracker.lock() else {
             return;
         };
-        tracker.ingest(packet, rssi, now_ms(), &settings, &paired_list)
+        tracker.ingest(ble_addr, packet, rssi, now_ms(), &settings, &paired_list)
     };
 
     if let Some(decision) = decision {
@@ -238,8 +238,8 @@ fn start_or_restart_ble(app: &AppHandle) -> AdapterStatus {
     }
 
     let app_for_packet = app.clone();
-    let on_packet = Arc::new(move |packet: ParsedApplePacket, rssi: i16| {
-        process_packet(&app_for_packet, packet, rssi);
+    let on_packet = Arc::new(move |ble_addr: u64, packet: ParsedApplePacket, rssi: i16| {
+        process_packet(&app_for_packet, ble_addr, packet, rssi);
     });
 
     let app_for_status = app.clone();

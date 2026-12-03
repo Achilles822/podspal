@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::models::{AdapterStatus, ParsedApplePacket};
 use crate::protocol::apple::{parse_proximity_pairing, APPLE_COMPANY_ID};
 
-pub type PacketCallback = Arc<dyn Fn(ParsedApplePacket, i16) + Send + Sync>;
+pub type PacketCallback = Arc<dyn Fn(u64, ParsedApplePacket, i16) + Send + Sync>;
 pub type StatusCallback = Arc<dyn Fn(AdapterStatus) + Send + Sync>;
 
 #[cfg(target_os = "windows")]
@@ -52,13 +52,14 @@ mod platform {
                         if let Ok(mdata_list) = adv.GetManufacturerDataByCompanyId(APPLE_COMPANY_ID)
                         {
                             let count = mdata_list.Size().unwrap_or(0);
+                            let ble_addr = args.BluetoothAddress().unwrap_or(0);
                             let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
                             for idx in 0..count {
                                 if let Ok(section) = mdata_list.GetAt(idx) {
                                     if let Ok(buf) = section.Data() {
                                         if let Some(bytes) = buffer_to_vec(&buf) {
                                             if let Some(parsed) = parse_proximity_pairing(&bytes) {
-                                                packet_cb(parsed, rssi);
+                                                packet_cb(ble_addr, parsed, rssi);
                                             }
                                         }
                                     }
