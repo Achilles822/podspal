@@ -227,7 +227,17 @@ export function PanelView() {
     try {
       const updated = await unpairBluetoothDevice(device.mac);
       setPairedDevices(updated);
-      setFeedback({ text: `已移除「${device.name}」配对记录` });
+      const stillExists = updated.some(
+        (d) => d.mac.toUpperCase() === device.mac.toUpperCase()
+      );
+      if (stillExists) {
+        setFeedback({
+          text: `未能从系统完全移除「${device.name}」，可前往系统蓝牙设置手动删除`,
+          isError: true,
+        });
+      } else {
+        setFeedback({ text: `已移除「${device.name}」配对记录` });
+      }
     } catch (err) {
       setFeedback({ text: toErrorMessage(err), isError: true });
     } finally {

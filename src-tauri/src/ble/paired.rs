@@ -128,6 +128,90 @@ pub fn decode_bt_name(raw: &[u8]) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
+struct LiveRememberedDevice {
+    connected: bool,
+    cod: u32,
+    name: Option<String>,
+}
+
+/// Queries the live Windows Bluetooth driver (`BluetoothFindFirstDevice`) for currently
+/// remembered/authenticated/connected Classic Bluetooth devices. This filters out stale
+/// `BTHPORT\Parameters\Devices` registry remnants left behind after unpairing.
+#[cfg(target_os = "windows")]
+fn load_live_remembered_devices() -> HashMap<String, LiveRememberedDevice> {
+    use std::mem::size_of;
+    use windows::Win32::Devices::Bluetooth::{
+        BluetoothFindDeviceClose, BluetoothFindFirstDevice, BluetoothFindNextDevice,
+        BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
+    };
+    use windows::Win32::Foundation::HANDLE;
+
+    let mut map = HashMap::new();
+    let search = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+        dwSize: size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+        fReturnAuthenticated: true.into(),
+        fReturnRemembered: true.into(),
+        fReturnUnknown: false.into(),
+        fReturnConnected: true.into(),
+        fIssueInquiry: false.into(),
+        cTimeoutMultiplier: 0,
+        hRadio: HANDLE::default(),
+    };
+
+    unsafe {
+        let mut info = BLUETOOTH_DEVICE_INFO {
+            dwSize: size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+            ..Default::default()
+        };
+        let Ok(find_handle) = BluetoothFindFirstDevice(&search, &mut info) else {
+            return map;
+        };
+
+        loop {
+            if info.fRemembered.as_bool()
+                || info.fAuthenticated.as_bool()
+                || info.fConnected.as_bool()
+            {
+                let mac_u64 = info.Address.Anonymous.ullLong;
+                let mac_hex = format_mac_hex(mac_u64);
+                let name_len = info
+                    .szName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szName.len());
+                let decoded = String::from_utf16_lossy(&info.szName[..name_len])
+                    .trim()
+                    .to_string();
+                map.insert(
+                    mac_hex,
+                    LiveRememberedDevice {
+                        connected: info.fConnected.as_bool(),
+                        cod: info.ulClassofDevice,
+                        name: if decoded.is_empty() {
+                            None
+                        } else {
+                            Some(decoded)
+                        },
+                    },
+                );
+            }
+
+            info = BLUETOOTH_DEVICE_INFO {
+                dwSize: size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+                ..Default::default()
+            };
+            if BluetoothFindNextDevice(find_handle, &mut info).is_err() {
+                break;
+            }
+        }
+
+        let _ = BluetoothFindDeviceClose(find_handle);
+    }
+
+    map
+}
+
+#[cfg(target_os = "windows")]
 fn query_connection_status(mac: u64) -> bool {
     use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice};
 
@@ -253,19 +337,28 @@ pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
         return result;
     };
 
+    let remembered_map = load_live_remembered_devices();
     let native_batteries = load_windows_bluetooth_batteries();
 
     for subkey_name in devices_key.enum_keys().flatten() {
         let Some(mac_u64) = parse_mac_hex(&subkey_name) else {
             continue;
         };
+        let mac_hex = format_mac_hex(mac_u64);
+        // Only include devices actively remembered/paired in the live Windows Bluetooth stack
+        // so freshly unpaired devices disappear immediately even if a registry cache key lingers.
+        let Some(live_info) = remembered_map.get(&mac_hex) else {
+            continue;
+        };
+
         let Ok(dev_key) = devices_key.open_subkey(&subkey_name) else {
             continue;
         };
 
         let vid: u32 = dev_key.get_value("VID").unwrap_or(0);
         let pid: u32 = dev_key.get_value("PID").unwrap_or(0);
-        let cod: u32 = dev_key.get_value("COD").unwrap_or(0);
+        let reg_cod: u32 = dev_key.get_value("COD").unwrap_or(0);
+        let cod = if reg_cod != 0 { reg_cod } else { live_info.cod };
 
         let is_apple = vid == u32::from(APPLE_COMPANY_ID) && pid != 0 && pid <= u32::from(u16::MAX);
         let is_audio = is_audio_cod(cod);
@@ -284,6 +377,7 @@ pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
             .get_raw_value("Name")
             .ok()
             .and_then(|val| decode_bt_name(&val.bytes))
+            .or_else(|| live_info.name.clone())
             .unwrap_or_else(|| {
                 if is_apple {
                     format!("Apple Audio ({model_id:#06X})")
@@ -298,8 +392,7 @@ pub fn load_paired_apple_devices() -> Vec<PairedAppleDevice> {
             classify_generic_headphone(&friendly, cod)
         };
 
-        let mac_hex = format_mac_hex(mac_u64);
-        let connected = query_connection_status(mac_u64);
+        let connected = live_info.connected || query_connection_status(mac_u64);
         let battery_level = if connected {
             native_batteries.get(&mac_hex).copied()
         } else {

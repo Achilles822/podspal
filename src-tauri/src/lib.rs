@@ -546,6 +546,7 @@ async fn unpair_bluetooth_device(
     mac: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
     suppress_panel_blur(&app, 10_000);
+    let target_mac = mac.to_ascii_uppercase();
     let unpair_res = tauri::async_runtime::spawn_blocking(move || control::unpair_device(&mac))
         .await
         .map_err(|e| format!("取消配对任务异常: {e}"))?;
@@ -556,12 +557,21 @@ async fn unpair_bluetooth_device(
         return Err(err);
     }
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let app_clone = app.clone();
-    let latest =
-        tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
-            .await
-            .map_err(|e| format!("刷新设备状态失败: {e}"))?;
+    let mut latest = Vec::new();
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let app_clone = app.clone();
+        latest =
+            tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+                .await
+                .map_err(|e| format!("刷新设备状态失败: {e}"))?;
+        if !latest
+            .iter()
+            .any(|d| d.mac.eq_ignore_ascii_case(&target_mac))
+        {
+            break;
+        }
+    }
 
     suppress_panel_blur(&app, 1_500);
     refocus_panel_if_visible(&app);
@@ -569,10 +579,14 @@ async fn unpair_bluetooth_device(
 }
 
 #[tauri::command]
-async fn scan_pairable_devices() -> Result<Vec<DiscoveredDevice>, String> {
-    tauri::async_runtime::spawn_blocking(control::scan_pairable_devices)
+async fn scan_pairable_devices(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> {
+    suppress_panel_blur(&app, 12_000);
+    let res = tauri::async_runtime::spawn_blocking(control::scan_pairable_devices)
         .await
-        .map_err(|e| format!("扫描任务异常: {e}"))?
+        .map_err(|e| format!("扫描任务异常: {e}"))?;
+    suppress_panel_blur(&app, 1_500);
+    refocus_panel_if_visible(&app);
+    res
 }
 
 #[tauri::command]
@@ -581,6 +595,14 @@ async fn pair_bluetooth_device(
     device_id: String,
 ) -> Result<Vec<PairedAppleDevice>, String> {
     suppress_panel_blur(&app, 15_000);
+    let prev_count = {
+        let state = app.state::<AppState>();
+        state
+            .paired_devices
+            .lock()
+            .map(|l| l.len())
+            .unwrap_or(0)
+    };
     let pair_res = tauri::async_runtime::spawn_blocking(move || control::pair_device(&device_id))
         .await
         .map_err(|e| format!("配对任务异常: {e}"))?;
@@ -591,12 +613,18 @@ async fn pair_bluetooth_device(
         return Err(err);
     }
 
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    let app_clone = app.clone();
-    let latest =
-        tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
-            .await
-            .map_err(|e| format!("刷新已配对列表失败: {e}"))?;
+    let mut latest = Vec::new();
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let app_clone = app.clone();
+        latest =
+            tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
+                .await
+                .map_err(|e| format!("刷新已配对列表失败: {e}"))?;
+        if latest.len() > prev_count {
+            break;
+        }
+    }
 
     suppress_panel_blur(&app, 1_500);
     refocus_panel_if_visible(&app);
