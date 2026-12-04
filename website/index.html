@@ -194,173 +194,24 @@
     }
     .release-sub a:hover { color: var(--ink); }
 
-    /* Interactive Aurora Acrylic Glass Workbench (v0.1.2) */
-    .studio-stage {
-      position: relative;
-      overflow: hidden;
+    /* Real-UI Banner Showcase (v0.1.2) */
+    .hero-banner-stage {
       margin: 42px auto 0;
-      max-width: 820px;
-      padding: 36px 28px 30px;
-      border-radius: 32px;
-      background:
-        radial-gradient(circle at 22% 24%, rgba(16, 185, 129, 0.42) 0%, transparent 48%),
-        radial-gradient(circle at 76% 24%, rgba(34, 211, 238, 0.56) 0%, transparent 48%),
-        radial-gradient(circle at 78% 82%, rgba(236, 72, 153, 0.52) 0%, transparent 50%),
-        radial-gradient(circle at 30% 80%, rgba(59, 130, 246, 0.52) 0%, transparent 52%),
-        linear-gradient(135deg, #060916 0%, #0a1430 50%, #130b2c 100%);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: 0 32px 72px rgba(15, 23, 42, 0.22);
-    }
-    .device-switcher {
-      display: inline-flex;
-      padding: 4px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.10);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      backdrop-filter: blur(18px);
-      gap: 4px;
-      flex-wrap: wrap;
-      justify-content: center;
-      margin-bottom: 28px;
-    }
-    .device-switcher button {
-      border: 0;
-      background: transparent;
-      color: rgba(226, 232, 240, 0.78);
-      font-size: var(--text-sm);
-      font-weight: 600;
-      padding: 7px 16px;
-      border-radius: 999px;
-      transition: background-color 160ms ease, color 160ms ease;
-    }
-    .device-switcher button.active {
-      background: #FFFFFF;
-      color: var(--ink);
-      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.22);
-    }
-
-    .live-popup-card {
-      max-width: 410px;
-      margin: 0 auto;
-      padding: 18px 20px 20px;
-      border-radius: 22px;
-      background: linear-gradient(155deg, rgba(18, 28, 46, 0.44) 0%, rgba(11, 17, 30, 0.56) 100%);
-      backdrop-filter: blur(34px) saturate(185%);
-      -webkit-backdrop-filter: blur(34px) saturate(185%);
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      box-shadow: 0 28px 60px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-      text-align: left;
-      color: #FFFFFF;
-      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .live-popup-card.pop { transform: scale(1.02) translateY(-4px); }
-    .live-popup-card .cap {
-      background: rgba(255, 255, 255, 0.09);
-      border-color: rgba(255, 255, 255, 0.16);
-    }
-    .live-popup-card .cap-l { color: rgba(255, 255, 255, 0.65); }
-    .live-popup-card .cap-v { color: #FFFFFF; }
-    .live-popup-card .popup-connect-btn.ghost {
-      background: rgba(255, 255, 255, 0.14);
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      color: #FFFFFF;
-    }
-    .stage-hint { color: rgba(226, 232, 240, 0.72) !important; }
-    .demo-volume-bar {
-      margin-top: 14px;
-      padding: 10px 13px;
-      border-radius: 16px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      max-width: 920px;
+      border-radius: 24px;
+      overflow: hidden;
+      background: #060916;
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.12),
-        0 2px 6px rgba(0, 0, 0, 0.2);
-      display: flex;
-      align-items: center;
-      gap: 10px;
+        0 32px 72px rgba(15, 23, 42, 0.22),
+        0 0 0 1px rgba(15, 23, 42, 0.08);
     }
-    .demo-mute-btn {
-      width: 28px;
-      height: 28px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(255, 255, 255, 0.08);
-      color: rgba(255, 255, 255, 0.9);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      cursor: pointer;
+    .hero-banner-img {
+      display: block;
+      width: 100%;
+      height: auto;
     }
-    .demo-vol-range {
-      -webkit-appearance: none;
-      appearance: none;
-      flex: 1;
-      height: 6px;
-      border-radius: 999px;
-      background: linear-gradient(
-        to right,
-        #0A84FF 0%,
-        #0A84FF var(--vol-pct, 48%),
-        rgba(255, 255, 255, 0.22) var(--vol-pct, 48%),
-        rgba(255, 255, 255, 0.22) 100%
-      );
-      outline: none;
-      cursor: pointer;
-    }
-    .demo-vol-range::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      appearance: none;
-      width: 32px;
-      height: 20px;
-      border-radius: 999px;
-      background: #FFFFFF;
-      box-shadow:
-        0 3px 10px rgba(0, 0, 0, 0.36),
-        inset 0 1px 0 rgba(255, 255, 255, 0.9);
-      cursor: grab;
-      transition: transform 120ms ease;
-    }
-    .demo-vol-range:active::-webkit-slider-thumb {
-      transform: scale(1.06);
-      cursor: grabbing;
-    }
-    .demo-vol-range::-moz-range-thumb {
-      width: 32px;
-      height: 20px;
-      border-radius: 999px;
-      border: 0;
-      background: #FFFFFF;
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.36);
-      cursor: grab;
-    }
-    .demo-vol-pct {
-      min-width: 34px;
-      text-align: right;
-      font-size: 12px;
-      font-weight: 600;
-      color: rgba(255, 255, 255, 0.65);
-    }
-    .popup-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .popup-name { display: inline-flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 700; }
     .dot-green { width: 8px; height: 8px; border-radius: 999px; background: #30D158; box-shadow: 0 0 8px rgba(48, 209, 88, 0.6); }
     .dot-gray { width: 8px; height: 8px; border-radius: 999px; background: #94A3B8; }
-    .popup-connect-btn {
-      border: 0; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600;
-      transition: background-color 160ms ease, color 160ms ease;
-    }
-    .popup-connect-btn.primary { background: var(--accent); color: #FFF; }
-    .popup-connect-btn.ghost { background: rgba(15, 23, 42, 0.06); color: var(--ink); }
-    .art-box { height: 112px; display: flex; align-items: center; justify-content: center; margin: 14px 0 16px; }
-    .caps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
-    .caps-grid.single { grid-template-columns: 1fr; max-width: 190px; margin: 0 auto; }
-    .cap {
-      background: #F8FAFD; border: 1px solid rgba(15, 23, 42, 0.06);
-      border-radius: 15px; padding: 9px 10px; display: flex; align-items: center; gap: 8px;
-    }
-    .cap-l { font-size: 12px; color: var(--muted); display: block; line-height: 1.2; }
-    .cap-v { font-size: 14px; font-weight: 700; color: var(--ink); display: block; line-height: 1.2; margin-top: 2px; }
-    .stage-hint { margin-top: 18px; font-size: var(--text-sm); color: var(--muted); }
 
     /* Sections */
     .section { max-width: 1160px; margin: 0 auto; padding: 76px 28px 0; }
@@ -534,34 +385,15 @@
           <a href="https://github.com/Achilles822/podspal/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="alt_notes">查看最新 Release 更新日志</a>
         </p>
 
-        <div class="studio-stage">
-          <div class="device-switcher" role="tablist" aria-label="切换演示耳机">
-            <button type="button" class="active" onclick="selectDemo('pro', this)">AirPods Pro 2</button>
-            <button type="button" onclick="selectDemo('max', this)">AirPods Max</button>
-            <button type="button" onclick="selectDemo('beats', this)">Beats Fit Pro</button>
-            <button type="button" onclick="selectDemo('sony', this)">WH-1000XM5</button>
-          </div>
-
-          <div class="live-popup-card" id="demo-card">
-            <div class="popup-top">
-              <div class="popup-name">
-                <span class="dot-green" id="demo-dot"></span>
-                <span id="demo-name">AirPods Pro 2</span>
-              </div>
-              <button type="button" class="popup-connect-btn primary" id="demo-btn" onclick="toggleDemoConnect()">连接</button>
-            </div>
-            <div class="art-box" id="demo-art"></div>
-            <div class="caps-grid nums" id="demo-caps"></div>
-            <div class="demo-volume-bar">
-              <button type="button" class="demo-mute-btn" id="demo-mute-btn" onclick="toggleDemoMute()" aria-label="Mute">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path id="demo-vol-wave" d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-              </button>
-              <input type="range" class="demo-vol-range" id="demo-vol-range" min="0" max="100" value="48" oninput="updateDemoVol(this.value)" aria-label="Volume" />
-              <span class="demo-vol-pct nums" id="demo-vol-pct">48%</span>
-            </div>
-          </div>
-
-          <p class="stage-hint" data-i18n="stage_hint">点击上方机型切换不同 3D 耳机卡片，拖动底部音量滑块体验 0.1.2 原生磨砂玻璃面板。</p>
+        <div class="hero-banner-stage">
+          <img
+            id="hero-banner-img"
+            class="hero-banner-img"
+            src="./hero-zh.png"
+            alt="PodsPal v0.1.2 原生磨砂玻璃面板与实时音量滑块展示"
+            width="1280"
+            height="672"
+          />
         </div>
       </div>
     </section>
@@ -804,13 +636,6 @@ pnpm tauri build --no-bundle</pre>
       return `<svg style="height:${h}px;width:auto;display:block" viewBox="0 0 210 112" fill="none" role="img" aria-label="AirPods Pro"><defs><radialGradient id="${u}_pod" cx="34%" cy="24%" r="76%"><stop offset="0%" stop-color="#FFF"/><stop offset="52%" stop-color="#F1F4F9"/><stop offset="86%" stop-color="#CFD7E5"/><stop offset="100%" stop-color="#B9C4D6"/></radialGradient><linearGradient id="${u}_case" x1="15%" y1="5%" x2="88%" y2="100%"><stop offset="0%" stop-color="#FFF"/><stop offset="45%" stop-color="#F2F5FA"/><stop offset="85%" stop-color="#D7DFEC"/><stop offset="100%" stop-color="#BFCAD9"/></linearGradient><linearGradient id="${u}_lid" x1="50%" y1="0%" x2="50%" y2="100%"><stop offset="0%" stop-color="#DCE3F0"/><stop offset="100%" stop-color="#F7F9FC"/></linearGradient><radialGradient id="${u}_tip" cx="35%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFF" stop-opacity=".98"/><stop offset="75%" stop-color="#E6ECF5" stop-opacity=".92"/><stop offset="100%" stop-color="#C8D2E3" stop-opacity=".95"/></radialGradient><radialGradient id="${u}_sh" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#1E293B" stop-opacity=".22"/><stop offset="100%" stop-color="#1E293B" stop-opacity="0"/></radialGradient></defs><ellipse cx="44" cy="96" rx="16" ry="4.5" fill="url(#${u}_sh)"/><ellipse cx="83" cy="96" rx="16" ry="4.5" fill="url(#${u}_sh)"/><ellipse cx="152" cy="96" rx="37" ry="6.5" fill="url(#${u}_sh)"/><g transform="translate(20,18)"><path d="M13 18 C4 16,1 24,3 31 C5 37,13 38,17 34 Z" fill="url(#${u}_tip)" stroke="rgba(160,174,196,.45)" stroke-width=".6"/><ellipse cx="6.5" cy="26.5" rx="2.3" ry="4.8" transform="rotate(-12 6.5 26.5)" fill="#8E9BB0" opacity=".45"/><path d="M23 33 L26.5 68 C26.8 71.5,34 71.5,34.4 68 L35 31 Z" fill="url(#${u}_pod)"/><rect x="28.2" y="45" width="3.2" height="12" rx="1.6" fill="rgba(148,163,184,.28)"/><path d="M26.8 67.6 C27.8 69.2,33.2 69.2,34.2 67.6 L33.8 70 C32.6 71.2,28.4 71.2,27.2 70 Z" fill="#9AA7BC"/><path d="M14 20 C16 10,32 9,36 18 C39 25,37 35,30 37 C23 39,13 33,14 20 Z" fill="url(#${u}_pod)"/><path d="M19 16 C23 13,30 13.5,32.5 18" stroke="#FFF" stroke-width="2.4" stroke-linecap="round" opacity=".9"/><rect x="22" y="17.5" width="7.2" height="3.2" rx="1.6" transform="rotate(-12 22 17.5)" fill="#1E2430" opacity=".82"/><circle cx="20.5" cy="27" r="2.2" fill="#222938" opacity=".72"/></g><g transform="translate(107,18) scale(-1,1)"><path d="M13 18 C4 16,1 24,3 31 C5 37,13 38,17 34 Z" fill="url(#${u}_tip)" stroke="rgba(160,174,196,.45)" stroke-width=".6"/><ellipse cx="6.5" cy="26.5" rx="2.3" ry="4.8" transform="rotate(-12 6.5 26.5)" fill="#8E9BB0" opacity=".45"/><path d="M23 33 L26.5 68 C26.8 71.5,34 71.5,34.4 68 L35 31 Z" fill="url(#${u}_pod)"/><rect x="28.2" y="45" width="3.2" height="12" rx="1.6" fill="rgba(148,163,184,.28)"/><path d="M26.8 67.6 C27.8 69.2,33.2 69.2,34.2 67.6 L33.8 70 C32.6 71.2,28.4 71.2,27.2 70 Z" fill="#9AA7BC"/><path d="M14 20 C16 10,32 9,36 18 C39 25,37 35,30 37 C23 39,13 33,14 20 Z" fill="url(#${u}_pod)"/><path d="M19 16 C23 13,30 13.5,32.5 18" stroke="#FFF" stroke-width="2.4" stroke-linecap="round" opacity=".9"/><rect x="22" y="17.5" width="7.2" height="3.2" rx="1.6" transform="rotate(-12 22 17.5)" fill="#1E2430" opacity=".82"/><circle cx="20.5" cy="27" r="2.2" fill="#222938" opacity=".72"/></g><g transform="translate(113,16)"><path d="M8 22 C8 8,18 3,39 3 C60 3,70 8,70 22 L70 28 L8 28 Z" fill="url(#${u}_lid)" stroke="rgba(255,255,255,.85)" stroke-width=".9"/><path d="M13 24 C13 13,21 9,39 9 C57 9,65 13,65 24 Z" fill="#C7D1E2" opacity=".58"/><ellipse cx="26" cy="24.5" rx="9" ry="3.2" fill="#9AA6BC" opacity=".55"/><ellipse cx="52" cy="24.5" rx="9" ry="3.2" fill="#9AA6BC" opacity=".55"/><rect x="24" y="25.5" width="30" height="2.4" rx="1.2" fill="#AEB8C9"/><rect x="4" y="26" width="70" height="50" rx="18" fill="url(#${u}_case)" stroke="rgba(255,255,255,.9)" stroke-width="1"/><path d="M14 28.5 L64 28.5" stroke="#FFF" stroke-width="2" stroke-linecap="round" opacity=".85"/><rect x="29" y="28.5" width="20" height="2.6" rx="1.3" fill="rgba(100,116,139,.28)"/><circle cx="39" cy="49" r="7.5" fill="#34C759" opacity=".22"/><circle cx="39" cy="49" r="3.4" fill="#30D158"/><circle cx="38.2" cy="48.2" r="1.1" fill="#D4FFE0"/></g></svg>`;
     }
 
-    const DEMOS = {
-      pro: { name: "AirPods Pro 2", art: "airpods-pro", single: false, l: 92, r: 90, c: 68, lc: true, connected: false },
-      max: { name: "AirPods Max", art: "airpods-max", single: true, l: 74, lc: false, connected: true },
-      beats: { name: "Beats Fit Pro", art: "beats-buds", single: false, l: 88, r: 86, c: 60, lc: false, connected: false },
-      sony: { name: "WH-1000XM5", art: "generic-over-ear", single: true, l: 85, lc: false, connected: true },
-    };
-
     const COPY = {
       zh: {
         nav_features: "功能特性", nav_compat: "耳机兼容", nav_oss: "开源构建", nav_download: "下载",
@@ -818,7 +643,7 @@ pnpm tauri build --no-bundle</pre>
         hero_sub: "面向 Windows 10 / 11 的免驱动磨砂玻璃蓝牙耳机伴侣。全新原生 Acrylic 透明视窗与实时音量滑块，开盖即弹、约 25 MB 静默常驻。",
         cta_download: "下载 Windows 便携版", cta_github: "在 GitHub 查看源码 · MIT 开源",
         alt_prefix: "也需要安装程序？下载", alt_setup: "Windows 安装版 (NSIS)", alt_notes: "查看最新 Release 更新日志",
-        stage_hint: "点击上方机型切换不同 3D 耳机卡片，拖动底部音量滑块体验 0.1.2 原生磨砂玻璃面板。",
+        banner_alt: "PodsPal v0.1.2 原生磨砂玻璃面板与实时音量滑块展示",
         feat_h2: "为日常佩戴打磨的每一处细节",
         feat_sub: "不止于弹窗动画，更针对 Windows 真实办公环境解决了串扰、盒电量丢失与蓝牙配对繁琐等痛点。",
         t1_h: "托盘直管，一键配对与切换",
@@ -845,7 +670,7 @@ pnpm tauri build --no-bundle</pre>
         hero_sub: "A driverless native Windows 11 Acrylic glass companion for AirPods, Beats, and all Bluetooth headphones — with live volume control and ~25 MB footprint.",
         cta_download: "Download Portable (.exe)", cta_github: "View source on GitHub · MIT",
         alt_prefix: "Prefer an installer? Get", alt_setup: "Windows Installer (NSIS)", alt_notes: "Latest Release Notes",
-        stage_hint: "Switch models above or drag the live volume slider to experience the v0.1.2 Acrylic frosted glass panel.",
+        banner_alt: "PodsPal v0.1.2 Native Acrylic frosted glass panel & live volume slider",
         feat_h2: "Thoughtful craft for daily listening",
         feat_sub: "Built for real Windows desks: zero neighbor interference, persistent case memory, and effortless tray control.",
         t1_h: "One-click tray device manager",
@@ -869,71 +694,12 @@ pnpm tauri build --no-bundle</pre>
     };
 
     let lang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
-    let activeDemo = "pro";
 
     function renderStatic() {
       document.querySelectorAll("[data-logo]").forEach(el => el.innerHTML = renderPodsPalLogo(Number(el.dataset.logo)));
       document.querySelectorAll("[data-github]").forEach(el => el.innerHTML = renderGithubIcon(Number(el.dataset.github)));
       document.querySelectorAll("[data-emptyset]").forEach(el => el.innerHTML = renderEmptySetMark(Number(el.dataset.emptyset)));
       document.querySelectorAll("[data-art]").forEach(el => el.innerHTML = renderHeadphoneArt(el.dataset.art, Number(el.dataset.h)));
-    }
-
-    function renderDemoCard() {
-      const d = DEMOS[activeDemo];
-      const t = COPY[lang];
-      document.getElementById("demo-name").textContent = d.name;
-      document.getElementById("demo-dot").className = d.connected ? "dot-green" : "dot-gray";
-      const btn = document.getElementById("demo-btn");
-      btn.textContent = d.connected ? t.disconnect : t.connect;
-      btn.className = `popup-connect-btn ${d.connected ? "ghost" : "primary"}`;
-      document.getElementById("demo-art").innerHTML = renderHeadphoneArt(d.art, 96);
-      const caps = document.getElementById("demo-caps");
-      if (d.single) {
-        caps.className = "caps-grid single nums";
-        caps.innerHTML = `<div class="cap">${renderRing(d.l, "🎧", d.lc, false, true)}<div><span class="cap-l">${t.battery}</span><span class="cap-v">${d.l}%</span></div></div>`;
-      } else {
-        caps.className = "caps-grid nums";
-        caps.innerHTML = `
-          <div class="cap">${renderRing(d.l, "L", d.lc, false, true)}<div><span class="cap-l">${t.left}</span><span class="cap-v">${d.l}%</span></div></div>
-          <div class="cap">${renderRing(d.r, "R", false, false, true)}<div><span class="cap-l">${t.right}</span><span class="cap-v">${d.r}%</span></div></div>
-          <div class="cap">${renderRing(d.c, t.caseBadge, false, false, true)}<div><span class="cap-l">${t.case}</span><span class="cap-v">${d.c}%</span></div></div>`;
-      }
-      document.getElementById("case-mem-ring").innerHTML = renderRing(64, t.caseBadge, false, true, false);
-    }
-
-    let demoVol = 48;
-    let demoMuted = false;
-    function syncDemoVolUi() {
-      const effective = demoMuted ? 0 : demoVol;
-      const rangeEl = document.getElementById("demo-vol-range");
-      rangeEl.value = effective;
-      rangeEl.style.setProperty("--vol-pct", `${effective}%`);
-      document.getElementById("demo-vol-pct").textContent = `${effective}%`;
-      document.getElementById("demo-vol-wave").style.opacity = effective === 0 ? "0.2" : "1";
-    }
-    function updateDemoVol(val) {
-      demoVol = Number(val);
-      if (demoVol > 0) demoMuted = false;
-      syncDemoVolUi();
-    }
-    function toggleDemoMute() {
-      demoMuted = !demoMuted;
-      syncDemoVolUi();
-    }
-
-    function selectDemo(key, btnEl) {
-      activeDemo = key;
-      document.querySelectorAll(".device-switcher button").forEach(b => b.classList.remove("active"));
-      btnEl.classList.add("active");
-      const card = document.getElementById("demo-card");
-      card.classList.add("pop");
-      renderDemoCard();
-      setTimeout(() => card.classList.remove("pop"), 200);
-    }
-
-    function toggleDemoConnect() {
-      DEMOS[activeDemo].connected = !DEMOS[activeDemo].connected;
-      renderDemoCard();
     }
 
     function setLang(next) {
@@ -947,7 +713,12 @@ pnpm tauri build --no-bundle</pre>
       ["lang-zh", "tile-zh"].forEach(id => document.getElementById(id).classList.toggle("active", lang === "zh"));
       ["lang-en", "tile-en"].forEach(id => document.getElementById(id).classList.toggle("active", lang === "en"));
       document.getElementById("copy-btn").textContent = t.copy;
-      renderDemoCard();
+      document.getElementById("case-mem-ring").innerHTML = renderRing(64, t.caseBadge, false, true, false);
+      const bannerImg = document.getElementById("hero-banner-img");
+      if (bannerImg) {
+        bannerImg.src = lang === "en" ? "./hero-en.png" : "./hero-zh.png";
+        bannerImg.alt = t.banner_alt;
+      }
     }
 
     function copyBuildCmd() {
@@ -984,7 +755,6 @@ pnpm tauri build --no-bundle</pre>
     }
 
     renderStatic();
-    syncDemoVolUi();
     setLang(lang);
     hydrateLatestRelease();
   </script>
