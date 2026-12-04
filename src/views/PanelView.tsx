@@ -88,7 +88,7 @@ export function PanelView() {
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [volume, setVolume] = useState<AudioVolumeState>(DEFAULT_VOLUME);
-  const [appVersion, setAppVersion] = useState("0.1.1");
+  const [appVersion, setAppVersion] = useState("0.1.2");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const volumeInteractingUntilRef = useRef(0);

@@ -86,7 +86,7 @@ vi.mock("../lib/tauri", () => ({
   pairBluetoothDevice: () => mockPair(),
   refreshBatteryNow: vi.fn().mockResolvedValue([]),
   openBluetoothSettings: vi.fn().mockResolvedValue(undefined),
-  getAppVersion: vi.fn().mockResolvedValue("0.1.1"),
+  getAppVersion: vi.fn().mockResolvedValue("0.1.2"),
   openExternalUrl: vi.fn().mockResolvedValue(undefined),
   getSystemVolume: () => mockGetVolume(),
   setSystemVolume: (level: number) => mockSetVolume(level),
@@ -171,7 +171,7 @@ describe("PanelView", () => {
       document.querySelectorAll(".settings-card .setting-label")
     ).map((el) => el.textContent);
     expect(settingLabels[settingLabels.length - 1]).toBe("语言 / Language");
-    expect(screen.getByText("PodsPal · 版本 v0.1.1")).toBeInTheDocument();
+    expect(screen.getByText("PodsPal · 版本 v0.1.2")).toBeInTheDocument();
     expect(screen.getByText("github.com/Achilles822/podspal")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "在浏览器打开 GitHub 项目主页" })).toBeInTheDocument();
 
