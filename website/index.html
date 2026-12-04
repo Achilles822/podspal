@@ -194,15 +194,15 @@
     }
     .release-sub a:hover { color: var(--ink); }
 
-    /* Real-UI Banner Showcase (v0.1.2) */
+    /* Minimal Real-UI Showcase (v0.1.2) */
     .hero-banner-stage {
       margin: 42px auto 0;
-      max-width: 920px;
-      border-radius: 24px;
+      max-width: 900px;
+      border-radius: 26px;
       overflow: hidden;
       background: #060916;
       box-shadow:
-        0 32px 72px rgba(15, 23, 42, 0.22),
+        0 30px 70px rgba(15, 23, 42, 0.18),
         0 0 0 1px rgba(15, 23, 42, 0.08);
     }
     .hero-banner-img {
@@ -364,7 +364,7 @@
           <span data-i18n="h1_a">开盖即弹，</span><span class="grad" data-i18n="h1_b">如原厂般优雅。</span>
         </h1>
         <p class="hero-sub" data-i18n="hero_sub">
-          面向 Windows 10 / 11 的免驱动液态玻璃蓝牙耳机伴侣。支持 AirPods、Beats 与全部主流蓝牙耳机，约 25 MB 静默常驻。
+          面向 Windows 10 / 11 的免驱动磨砂玻璃蓝牙耳机伴侣。支持 AirPods、Beats 与全部主流蓝牙耳机，约 25 MB 静默常驻。
         </p>
 
         <div class="hero-cta-row">
@@ -389,10 +389,10 @@
           <img
             id="hero-banner-img"
             class="hero-banner-img"
-            src="./hero-zh.png"
-            alt="PodsPal v0.1.2 原生磨砂玻璃面板与实时音量滑块展示"
-            width="1280"
-            height="672"
+            src="./showcase-zh.png"
+            alt="PodsPal v0.1.2 开盖即弹实时浮窗与托盘面板真实界面展示"
+            width="1040"
+            height="540"
           />
         </div>
       </div>
@@ -639,11 +639,11 @@ pnpm tauri build --no-bundle</pre>
     const COPY = {
       zh: {
         nav_features: "功能特性", nav_compat: "耳机兼容", nav_oss: "开源构建", nav_download: "下载",
-        h1_a: "原生磨砂玻璃，", h1_b: "电量与音量触手可及。",
-        hero_sub: "面向 Windows 10 / 11 的免驱动磨砂玻璃蓝牙耳机伴侣。全新原生 Acrylic 透明视窗与实时音量滑块，开盖即弹、约 25 MB 静默常驻。",
+        h1_a: "开盖即弹，", h1_b: "如原厂般优雅。",
+        hero_sub: "面向 Windows 10 / 11 的免驱动磨砂玻璃蓝牙耳机伴侣。支持 AirPods、Beats 与全部主流蓝牙耳机，约 25 MB 静默常驻。",
         cta_download: "下载 Windows 便携版", cta_github: "在 GitHub 查看源码 · MIT 开源",
         alt_prefix: "也需要安装程序？下载", alt_setup: "Windows 安装版 (NSIS)", alt_notes: "查看最新 Release 更新日志",
-        banner_alt: "PodsPal v0.1.2 原生磨砂玻璃面板与实时音量滑块展示",
+        banner_alt: "PodsPal v0.1.2 开盖即弹实时浮窗与托盘面板真实界面展示",
         feat_h2: "为日常佩戴打磨的每一处细节",
         feat_sub: "不止于弹窗动画，更针对 Windows 真实办公环境解决了串扰、盒电量丢失与蓝牙配对繁琐等痛点。",
         t1_h: "托盘直管，一键配对与切换",
@@ -666,11 +666,11 @@ pnpm tauri build --no-bundle</pre>
       },
       en: {
         nav_features: "Features", nav_compat: "Compatibility", nav_oss: "Open Source", nav_download: "Download",
-        h1_a: "True frosted glass. ", h1_b: "Battery & volume, live.",
-        hero_sub: "A driverless native Windows 11 Acrylic glass companion for AirPods, Beats, and all Bluetooth headphones — with live volume control and ~25 MB footprint.",
+        h1_a: "Pop open. ", h1_b: "Effortlessly native.",
+        hero_sub: "A driverless native Windows 11 Acrylic glass companion for AirPods, Beats, and all Bluetooth headphones — ~25 MB silent footprint.",
         cta_download: "Download Portable (.exe)", cta_github: "View source on GitHub · MIT",
         alt_prefix: "Prefer an installer? Get", alt_setup: "Windows Installer (NSIS)", alt_notes: "Latest Release Notes",
-        banner_alt: "PodsPal v0.1.2 Native Acrylic frosted glass panel & live volume slider",
+        banner_alt: "PodsPal v0.1.2 Lid-open popup & tray panel real UI showcase",
         feat_h2: "Thoughtful craft for daily listening",
         feat_sub: "Built for real Windows desks: zero neighbor interference, persistent case memory, and effortless tray control.",
         t1_h: "One-click tray device manager",
@@ -716,7 +716,7 @@ pnpm tauri build --no-bundle</pre>
       document.getElementById("case-mem-ring").innerHTML = renderRing(64, t.caseBadge, false, true, false);
       const bannerImg = document.getElementById("hero-banner-img");
       if (bannerImg) {
-        bannerImg.src = lang === "en" ? "./hero-en.png" : "./hero-zh.png";
+        bannerImg.src = lang === "en" ? "./showcase-en.png" : "./showcase-zh.png";
         bannerImg.alt = t.banner_alt;
       }
     }
