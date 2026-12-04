@@ -647,22 +647,34 @@ export function PanelView() {
                         <>
                           <div className="device-card-top">
                             <div className="popup-title-group">
-                              <span className="live-dot" />
+                              <span className={`live-dot ${snapshot.isLive ? "" : "stale"}`} />
                               <span className="popup-title">{snapshot.modelName}</span>
                             </div>
-                            {activePaired && (
-                              <Button
-                                variant="glass"
-                                size="sm"
-                                loading={
-                                  busyAction?.mac === activePaired.mac &&
-                                  busyAction.kind === "connect"
-                                }
-                                onClick={() => void handleToggleConnection(activePaired)}
-                              >
-                                {activePaired.connected ? t.disconnect : t.connect}
-                              </Button>
-                            )}
+                            <div className="popup-header-actions">
+                              {activePaired?.connected && (
+                                <Button
+                                  variant="glass"
+                                  size="sm"
+                                  icon={<RefreshCw size={12} />}
+                                  aria-label={t.refreshBattery}
+                                  loading={refreshingBattery}
+                                  onClick={() => void handleRefreshBattery()}
+                                />
+                              )}
+                              {activePaired && (
+                                <Button
+                                  variant="glass"
+                                  size="sm"
+                                  loading={
+                                    busyAction?.mac === activePaired.mac &&
+                                    busyAction.kind === "connect"
+                                  }
+                                  onClick={() => void handleToggleConnection(activePaired)}
+                                >
+                                  {activePaired.connected ? t.disconnect : t.connect}
+                                </Button>
+                              )}
+                            </div>
                           </div>
 
                           <div className="artwork-stage" style={{ height: 64 }}>

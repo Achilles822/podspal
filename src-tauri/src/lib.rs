@@ -241,15 +241,51 @@ fn update_tray_tooltip(app: &AppHandle, snapshot: Option<&PodsSnapshot>) {
 }
 
 fn trigger_active_battery_sync(app: &AppHandle, burst_secs: u64) {
+    trigger_active_battery_sync_inner(app, burst_secs, false);
+}
+
+fn trigger_manual_battery_refresh(app: &AppHandle, burst_secs: u64) {
+    trigger_active_battery_sync_inner(app, burst_secs, true);
+}
+
+fn trigger_active_battery_sync_inner(app: &AppHandle, burst_secs: u64, force_unlock: bool) {
     let state = app.state::<AppState>();
     if let Ok(mut tracker) = state.tracker.lock() {
-        tracker.trigger_fast_sync(now_ms());
+        if force_unlock {
+            tracker.trigger_manual_refresh(now_ms());
+        } else {
+            tracker.trigger_fast_sync(now_ms());
+        }
     }
     if let Ok(guard) = state.watcher.lock() {
         if let Some(watcher) = guard.as_ref() {
             watcher.boost_active_scan(Duration::from_secs(burst_secs));
         }
     };
+}
+
+/// When the user opens the tray panel while an Apple headset is connected and battery telemetry
+/// is missing or older than 8 seconds, automatically wake up a 6-second Active BLE scan so
+/// fresh battery readings arrive right away without needing a manual refresh click.
+fn wake_ble_for_panel_open(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let has_connected_apple = state
+        .paired_devices
+        .lock()
+        .map(|list| list.iter().any(|d| d.is_apple && d.connected))
+        .unwrap_or(false);
+    if !has_connected_apple {
+        return;
+    }
+    let needs_fresh = state
+        .tracker
+        .lock()
+        .ok()
+        .and_then(|t| t.last_seen_age_ms(now_ms()))
+        .is_none_or(|age| age > 8_000);
+    if needs_fresh {
+        trigger_active_battery_sync(app, 6);
+    }
 }
 
 fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleDevice> {
@@ -449,7 +485,10 @@ fn setup_tray(
         .tooltip(empty_tip)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
-            "open_panel" => show_panel(app),
+            "open_panel" => {
+                show_panel(app);
+                wake_ble_for_panel_open(app);
+            }
             "toggle_autostart" => {
                 let state = app.state::<AppState>();
                 let updated = {
@@ -482,6 +521,13 @@ fn setup_tray(
                     return;
                 }
                 toggle_panel(app);
+                if app
+                    .get_webview_window(PANEL_LABEL)
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false)
+                {
+                    wake_ble_for_panel_open(app);
+                }
             }
         });
 
@@ -825,7 +871,7 @@ async fn refresh_battery_now(app: AppHandle) -> Vec<PairedAppleDevice> {
     if need_restart {
         let _ = start_or_restart_ble(&app);
     }
-    trigger_active_battery_sync(&app, 8);
+    trigger_manual_battery_refresh(&app, 10);
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
         .await
