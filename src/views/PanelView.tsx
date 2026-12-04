@@ -251,6 +251,16 @@ export function PanelView() {
 
     const handleWindowFocus = () => {
       void refreshVolume(true);
+      void Promise.all([getSnapshot(), getAdapterStatus()])
+        .then(([latestSnap, latestStatus]) => {
+          if (!mounted) return;
+          setSnapshot(latestSnap);
+          setAdapterStatus(latestStatus);
+          setNowMs(Date.now());
+        })
+        .catch(() => {
+          // Ignore transient IPC errors while window activates
+        });
       syncShellHeight(true);
     };
     const handleWindowResize = () => {
@@ -350,11 +360,13 @@ export function PanelView() {
     if (refreshingBattery) return;
     setRefreshingBattery(true);
     try {
-      const [updated, latestSnap] = await Promise.all([
-        refreshBatteryNow(),
+      const updated = await refreshBatteryNow();
+      const [latestSnap, latestStatus] = await Promise.all([
         getSnapshot(),
+        getAdapterStatus(),
       ]);
       setPairedDevices(updated);
+      setAdapterStatus(latestStatus);
       if (latestSnap) {
         setSnapshot(latestSnap);
         setNowMs(Date.now());

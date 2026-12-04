@@ -1,6 +1,6 @@
 [package]
 name = "podspal"
-version = "0.1.2"
+version = "0.1.3"
 description = "Lightweight Liquid Glass companion for AirPods & Beats on Windows"
 authors = ["PodsPal"]
 edition = "2021"

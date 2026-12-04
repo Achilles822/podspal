@@ -38,10 +38,47 @@ const CANDIDATE_TTL_MS: u64 = 6_000;
 /// How long a quiet low-power worn AirPods candidate retains its frame count before resetting
 /// (worn AirPods with closed case can broadcast as infrequently as once every 6-15s).
 const CANDIDATE_RETENTION_MS: u64 = 25_000;
-/// Window within which sudden >= 20% earbud battery jumps from a different BLE address are
+fn trace_reject(ble_addr: u64, model_id: u16, rssi: i16, now_ms: u64, reason: &str) {
+    if !crate::ble::trace::is_enabled() {
+        return;
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RejectTrace<'a> {
+        ts: u64,
+        kind: &'static str,
+        ble_addr: String,
+        model_id: String,
+        rssi: i16,
+        reason: &'a str,
+    }
+    crate::ble::trace::record(&RejectTrace {
+        ts: now_ms,
+        kind: "tracker_reject",
+        ble_addr: format!("{ble_addr:012X}"),
+        model_id: format!("0x{model_id:04X}"),
+        rssi,
+        reason,
+    });
+}
+
+/// Window within which sudden battery jumps from a different BLE address are
 /// rejected as a neighboring stranger's same-model headset (not an RPA rotation).
 const BATTERY_CONTINUITY_WINDOW_MS: u64 = 600_000;
 const MAX_CONTINUITY_BATTERY_DELTA: u8 = 10;
+/// Short-term debounce for transient single-earbud `0x0F` (`None`) BLE frames:
+/// AirPods Pro frequently emit occasional frames missing the secondary earbud during role
+/// switches or brief internal sync gaps. Hold the last valid earbud reading across a single
+/// transient dropout, then converge promptly once missing across 2 frames and >= 6s.
+const BUD_MISSING_CONFIRM_MS: u64 = 6_000;
+const BUD_MISSING_CONFIRM_FRAMES: u32 = 2;
+const BUD_CACHE_MAX_HOLD_MS: u64 = 30_000;
+/// Prevent a partial single-bud frame from another RPA from hijacking an actively tracked
+/// dual-bud session within this window.
+const DUAL_BUD_PARTIAL_LOCK_HOLD_MS: u64 = 15_000;
+/// Allowed RSSI slack (dB) for a complete dual-bud report to recover a session currently
+/// missing one earbud (prevents a slightly stronger partial-bud RPA from locking out full data).
+const COMPLETE_RECOVERY_RSSI_MARGIN_DB: f32 = 6.0;
 /// Minimum interval between disk persists of an unchanged case battery level (5 minutes).
 const CASE_PERSIST_REFRESH_MS: u64 = 300_000;
 /// Retention window for close-range open-case packets captured right before initial pairing completes.
@@ -114,10 +151,65 @@ struct VerifiedBattery {
     seen_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct BudMemory {
+    last_level: Option<u8>,
+    last_charging: bool,
+    last_seen_ms: u64,
+    missing_since_ms: Option<u64>,
+    missing_frames: u32,
+}
+
+impl BudMemory {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn is_currently_missing(&self) -> bool {
+        self.missing_since_ms.is_some()
+    }
+
+    fn stabilize(&mut self, incoming: BatteryReading, now_ms: u64) -> BatteryReading {
+        if let Some(level) = incoming.level {
+            self.last_level = Some(level);
+            self.last_charging = incoming.charging;
+            self.last_seen_ms = now_ms;
+            self.missing_since_ms = None;
+            self.missing_frames = 0;
+            return incoming;
+        }
+
+        let Some(prev_level) = self.last_level else {
+            return BatteryReading::UNAVAILABLE;
+        };
+
+        let missing_since = *self.missing_since_ms.get_or_insert(now_ms);
+        self.missing_frames = self.missing_frames.saturating_add(1);
+        let missing_elapsed = now_ms.saturating_sub(missing_since);
+        let age_since_valid = now_ms.saturating_sub(self.last_seen_ms);
+
+        let confirmed_missing = (self.missing_frames >= BUD_MISSING_CONFIRM_FRAMES
+            && missing_elapsed >= BUD_MISSING_CONFIRM_MS)
+            || age_since_valid > BUD_CACHE_MAX_HOLD_MS;
+
+        if confirmed_missing {
+            self.clear();
+            BatteryReading::UNAVAILABLE
+        } else {
+            BatteryReading {
+                level: Some(prev_level),
+                charging: self.last_charging,
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ModelSession {
     locked: Option<LockedAddr>,
     last_verified_battery: Option<VerifiedBattery>,
+    left_mem: BudMemory,
+    right_mem: BudMemory,
     candidates: HashMap<u64, CandidateAddr>,
     /// Model-level lid state (immune to AirPods BLE RPA rotations and L/R alternating beacons).
     lid_state: LidState,
@@ -126,6 +218,11 @@ struct ModelSession {
 }
 
 impl ModelSession {
+    fn clear_bud_memory(&mut self) {
+        self.left_mem.clear();
+        self.right_mem.clear();
+    }
+
     fn record_candidate(&mut self, ble_addr: u64, rssi: i16, now_ms: u64) -> CandidateAddr {
         self.candidates
             .retain(|_, c| now_ms.saturating_sub(c.last_seen_ms) <= CANDIDATE_RETENTION_MS);
@@ -153,7 +250,7 @@ impl ModelSession {
         *entry
     }
 
-    fn is_strongest_recent(&self, ble_addr: u64, now_ms: u64) -> bool {
+    fn is_within_strongest_margin(&self, ble_addr: u64, now_ms: u64, margin_db: f32) -> bool {
         let Some(target) = self.candidates.get(&ble_addr) else {
             return false;
         };
@@ -162,12 +259,16 @@ impl ModelSession {
                 continue;
             }
             if now_ms.saturating_sub(other.last_seen_ms) <= CANDIDATE_TTL_MS
-                && other.ema_rssi > target.ema_rssi + 1.5
+                && other.ema_rssi > target.ema_rssi + margin_db
             {
                 return false;
             }
         }
         true
+    }
+
+    fn is_strongest_recent(&self, ble_addr: u64, now_ms: u64) -> bool {
+        self.is_within_strongest_margin(ble_addr, now_ms, 1.5)
     }
 
     fn passes_battery_continuity(
@@ -179,16 +280,42 @@ impl ModelSession {
         let Some(prev) = self.last_verified_battery else {
             return true;
         };
-        if now_ms.saturating_sub(prev.seen_ms) > BATTERY_CONTINUITY_WINDOW_MS {
+        let elapsed_ms = now_ms.saturating_sub(prev.seen_ms);
+        if elapsed_ms > BATTERY_CONTINUITY_WINDOW_MS {
             return true;
         }
+        // Allow gradual real-world discharge/fast-charge over multi-minute spans while
+        // still blocking sudden neighbor jumps (e.g. 90% -> 20%).
+        let max_drop: u8 = if elapsed_ms <= 120_000 {
+            MAX_CONTINUITY_BATTERY_DELTA
+        } else {
+            MAX_CONTINUITY_BATTERY_DELTA
+                .saturating_add(((elapsed_ms - 120_000) / 180_000) as u8 * 10)
+                .min(30)
+        };
+        let max_rise: u8 = if elapsed_ms <= 60_000 {
+            MAX_CONTINUITY_BATTERY_DELTA
+        } else {
+            MAX_CONTINUITY_BATTERY_DELTA
+                .saturating_add(((elapsed_ms - 60_000) / 120_000) as u8 * 10)
+                .min(30)
+        };
+
+        let reading_ok = |a: u8, b: u8| -> bool {
+            if b >= a {
+                (b - a) <= max_rise
+            } else {
+                (a - b) <= max_drop
+            }
+        };
+
         if let (Some(a), Some(b)) = (prev.left, packet.left.level) {
-            if a.abs_diff(b) > MAX_CONTINUITY_BATTERY_DELTA {
+            if !reading_ok(a, b) {
                 return false;
             }
         }
         if let (Some(a), Some(b)) = (prev.right, packet.right.level) {
-            if a.abs_diff(b) > MAX_CONTINUITY_BATTERY_DELTA {
+            if !reading_ok(a, b) {
                 return false;
             }
         }
@@ -372,6 +499,7 @@ impl DeviceTracker {
                     session.lid_state = LidState::Unknown;
                     session.pending_open = None;
                     session.locked = None;
+                    session.clear_bud_memory();
                 }
             }
         }
@@ -404,6 +532,9 @@ impl DeviceTracker {
             for session in self.sessions_by_model.values_mut() {
                 session.locked = None;
                 session.last_verified_battery = None;
+                if force_unlock {
+                    session.clear_bud_memory();
+                }
                 session
                     .candidates
                     .retain(|_, c| now_ms.saturating_sub(c.last_seen_ms) <= CANDIDATE_TTL_MS);
@@ -634,6 +765,7 @@ impl DeviceTracker {
 
         if let Some(locked_id) = settings.locked_model_id {
             if packet.model_id != locked_id {
+                trace_reject(ble_addr, packet.model_id, rssi, now_ms, "locked_model_mismatch");
                 return None;
             }
         }
@@ -648,12 +780,14 @@ impl DeviceTracker {
         let preferred_mac = preferred_device.map(|d| d.mac.clone());
 
         if rssi < settings.rssi_threshold {
+            trace_reject(ble_addr, packet.model_id, rssi, now_ms, "below_rssi_threshold");
             return None;
         }
         if !is_connected && !has_valid_case_open {
             // Device is NOT connected to this PC: ignore earbud-only packets (strangers wearing
             // the same AirPods model have `case.level == None`), while honoring the user's
             // configured `rssi_threshold` for genuine open-case packets.
+            trace_reject(ble_addr, packet.model_id, rssi, now_ms, "disconnected_no_open_case");
             return None;
         }
 
@@ -663,6 +797,11 @@ impl DeviceTracker {
             .current
             .as_ref()
             .is_none_or(|snap| now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS);
+        let current_missing_bud = self.current.as_ref().is_some_and(|snap| {
+            snap.model_id == model_id
+                && !snap.is_single_unit
+                && (snap.left.level.is_none() || snap.right.level.is_none())
+        });
         let session = self.sessions_by_model.entry(model_id).or_default();
         let candidate = session.record_candidate(ble_addr, rssi, now_ms);
         let strongest_recent = session.is_strongest_recent(ble_addr, now_ms);
@@ -686,6 +825,8 @@ impl DeviceTracker {
             }
             Some(locked) => {
                 let locked_still_active = now_ms.saturating_sub(locked.last_seen_ms) <= ADDR_HOLD_MS;
+                let locked_recently_active =
+                    now_ms.saturating_sub(locked.last_seen_ms) <= DUAL_BUD_PARTIAL_LOCK_HOLD_MS;
                 // AirPods Pro 2 charging case and opposite bud frequently broadcast from a distinct
                 // BLE RPA. Allow a strongest-nearby open-case broadcast to take over cleanly while
                 // keeping weaker neighbors locked out.
@@ -700,17 +841,63 @@ impl DeviceTracker {
                 // jump >= 12 dB weaker to office-neighbor distance.
                 let passes_rssi_handoff = locked.ema_rssi < CLOSE_OWNED_MIN_RSSI
                     || candidate.ema_rssi >= locked.ema_rssi - MAX_HANDOFF_RSSI_DROP_DB;
-                // AirPods switch between Left/Right BLE modules and rotate RPAs every ~15 min.
-                // If battery readings are continuous (<= 10% delta) and proximity is plausible,
-                // seamlessly hand off on frame 1 (matching AirPodsDesktop) instead of freezing 45s!
-                let seamless_rpa_handoff = passes_rssi_handoff
+                let incoming_has_both_buds =
+                    !packet.is_single_unit && packet.left.level.is_some() && packet.right.level.is_some();
+                let incoming_missing_one =
+                    !packet.is_single_unit && (packet.left.level.is_none() || packet.right.level.is_none());
+                let prev_had_both_recent = session.last_verified_battery.is_some_and(|b| {
+                    b.left.is_some()
+                        && b.right.is_some()
+                        && now_ms.saturating_sub(b.seen_ms) <= STALE_TIMEOUT_MS
+                });
+                // Prevent a partial single-bud frame from another RPA from hijacking an actively
+                // tracked dual-bud session and causing a spurious `--` on the missing side.
+                let block_partial_takeover = locked_recently_active
+                    && prev_had_both_recent
+                    && incoming_missing_one
+                    && !has_valid_case_open;
+                // Conversely, if the current session is missing one bud (or debouncing a missing
+                // bud), allow a complete dual-bud report from the peer RPA to recover immediately
+                // even if its RSSI trails the partial-bud RPA by a few dB.
+                let session_missing_bud = current_missing_bud
+                    || session.left_mem.is_currently_missing()
+                    || session.right_mem.is_currently_missing();
+                let complete_bud_recovery = incoming_has_both_buds
+                    && session_missing_bud
+                    && passes_rssi_handoff
                     && session.passes_battery_continuity(&packet, candidate.ema_rssi, now_ms)
-                    && strongest_recent;
+                    && session.is_within_strongest_margin(
+                        ble_addr,
+                        now_ms,
+                        COMPLETE_RECOVERY_RSSI_MARGIN_DB,
+                    );
+                // When the user puts earbuds back into the charging case (or closes the lid),
+                // the case BLE RPA broadcasts live case + charging telemetry that can trail the
+                // just-worn earbud RPA by 2-5 dB. Allow seamless handoff within 6 dB when battery
+                // continuity holds so charging status updates immediately instead of self-blocking.
+                let has_live_case = !packet.is_single_unit && packet.case.level.is_some();
+                let case_insert_handoff = has_live_case
+                    && passes_rssi_handoff
+                    && session.passes_battery_continuity(&packet, candidate.ema_rssi, now_ms)
+                    && session.is_within_strongest_margin(
+                        ble_addr,
+                        now_ms,
+                        COMPLETE_RECOVERY_RSSI_MARGIN_DB,
+                    );
+                // AirPods switch between Left/Right BLE modules and rotate RPAs every ~15 min.
+                // If battery readings are continuous and proximity is plausible, seamlessly hand
+                // off on frame 1 (matching AirPodsDesktop) instead of freezing 45s.
+                let seamless_rpa_handoff = complete_bud_recovery
+                    || case_insert_handoff
+                    || (!block_partial_takeover
+                        && passes_rssi_handoff
+                        && session.passes_battery_continuity(&packet, candidate.ema_rssi, now_ms)
+                        && strongest_recent);
                 // A clearly stronger complete report (+8 dB with both buds or valid case) can
                 // immediately preempt an unverified weaker startup choice (matching AirPodsDesktop).
                 let is_complete_report = has_valid_case_open
                     || packet.is_single_unit
-                    || (packet.left.level.is_some() && packet.right.level.is_some());
+                    || incoming_has_both_buds;
                 let can_preempt_weak_lock = !locked.case_verified
                     && is_complete_report
                     && candidate.ema_rssi >= locked.ema_rssi + STRONGER_PREEMPT_DELTA_DB
@@ -725,6 +912,7 @@ impl DeviceTracker {
                             case_verified: true,
                         });
                         session.last_verified_battery = None;
+                        session.clear_bud_memory();
                         true
                     } else if can_preempt_weak_lock {
                         session.locked = Some(LockedAddr {
@@ -734,6 +922,7 @@ impl DeviceTracker {
                             case_verified: false,
                         });
                         session.last_verified_battery = None;
+                        session.clear_bud_memory();
                         true
                     } else if seamless_rpa_handoff {
                         session.locked = Some(LockedAddr {
@@ -754,6 +943,7 @@ impl DeviceTracker {
                         case_verified: true,
                     });
                     session.last_verified_battery = None;
+                    session.clear_bud_memory();
                     true
                 } else if can_preempt_weak_lock {
                     session.locked = Some(LockedAddr {
@@ -763,6 +953,7 @@ impl DeviceTracker {
                         case_verified: false,
                     });
                     session.last_verified_battery = None;
+                    session.clear_bud_memory();
                     true
                 } else if seamless_rpa_handoff {
                     // Seamless handoff after BLE RPA rotation (consistent battery + proximity + strongest signal).
@@ -786,6 +977,7 @@ impl DeviceTracker {
                         case_verified: true,
                     });
                     session.last_verified_battery = None;
+                    session.clear_bud_memory();
                     true
                 } else if !session.passes_battery_continuity(&packet, candidate.ema_rssi, now_ms) {
                     false
@@ -824,6 +1016,7 @@ impl DeviceTracker {
         };
 
         if !accepted_transmitter {
+            trace_reject(ble_addr, model_id, rssi, now_ms, "transmitter_election_or_continuity_rejected");
             return None;
         }
 
@@ -887,6 +1080,18 @@ impl DeviceTracker {
             }
         };
 
+        // Stabilize transient single-bud `0x0F` (`None`) dropouts AFTER all anti-stranger and
+        // lid-open checks have run on the raw BLE packet, so a single brief missing-bud frame
+        // never flashes `--` while genuine single-earbud usage still converges cleanly.
+        let (stabilized_left, stabilized_right) = if !packet.is_single_unit {
+            (
+                session.left_mem.stabilize(packet.left, now_ms),
+                session.right_mem.stabilize(packet.right, now_ms),
+            )
+        } else {
+            (packet.left, packet.right)
+        };
+
         let cooldown_ms = settings.cooldown_secs * 1000;
         let cooldown_passed = match self.last_popup_ms {
             None => true,
@@ -899,6 +1104,8 @@ impl DeviceTracker {
         }
 
         let mut snapshot = PodsSnapshot::from_packet(packet, preferred_mac.clone(), rssi, now_ms);
+        snapshot.left = stabilized_left;
+        snapshot.right = stabilized_right;
         let mut case_cache_dirty = false;
 
         // Apply last-known case battery cache ONLY after all anti-stranger & lid-open logic
@@ -941,6 +1148,43 @@ impl DeviceTracker {
 
         self.current = Some(snapshot.clone());
 
+        if crate::ble::trace::is_enabled() {
+            #[derive(serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct AcceptTrace {
+                ts: u64,
+                kind: &'static str,
+                ble_addr: String,
+                rssi: i16,
+                is_connected: bool,
+                in_fast_sync: bool,
+                left: Option<u8>,
+                left_chg: bool,
+                right: Option<u8>,
+                right_chg: bool,
+                case: Option<u8>,
+                case_cached: bool,
+                lid_open: bool,
+                should_popup: bool,
+            }
+            crate::ble::trace::record(&AcceptTrace {
+                ts: now_ms,
+                kind: "tracker_accept",
+                ble_addr: format!("{ble_addr:012X}"),
+                rssi,
+                is_connected,
+                in_fast_sync,
+                left: snapshot.left.level,
+                left_chg: snapshot.left.charging,
+                right: snapshot.right.level,
+                right_chg: snapshot.right.charging,
+                case: snapshot.case.level,
+                case_cached: snapshot.case_cached,
+                lid_open: snapshot.lid_open,
+                should_popup,
+            });
+        }
+
         Some(TrackerDecision {
             snapshot,
             should_popup,
@@ -980,10 +1224,38 @@ impl DeviceTracker {
             for session in self.sessions_by_model.values_mut() {
                 session.lid_state = LidState::Unknown;
                 session.pending_open = None;
+                session.clear_bud_memory();
             }
             return true;
         }
         false
+    }
+
+    /// Transitions a connected headset's cached snapshot from `is_live = true` to `false` once
+    /// `STALE_TIMEOUT_MS` passes without fresh BLE beacons, returning the updated snapshot once
+    /// so the UI live-dot accurately reflects telemetry freshness.
+    pub fn mark_connected_stale_if_needed(&mut self, now_ms: u64) -> Option<PodsSnapshot> {
+        let snap = self.current.as_mut()?;
+        if !snap.is_live {
+            return None;
+        }
+        let is_connected_apple = snap.model_id != 0
+            && snap
+                .mac
+                .as_ref()
+                .is_some_and(|mac| self.known_connected_apple.contains(mac));
+        let is_connected_generic = snap.model_id == 0
+            && snap
+                .mac
+                .as_ref()
+                .is_some_and(|mac| self.known_connected_generic.contains(mac));
+        if (is_connected_apple || is_connected_generic)
+            && now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS
+        {
+            snap.is_live = false;
+            return Some(snap.clone());
+        }
+        None
     }
 
     /// Clears current snapshot, stale model locks, and cached case batteries for devices no longer
@@ -1800,5 +2072,225 @@ mod tests {
             .expect("manual refresh unlocks old RPA and updates immediately on frame 1");
         assert_eq!(updated.snapshot.left.level, Some(50));
         assert!(updated.snapshot.is_live);
+    }
+
+    #[test]
+    fn debounces_transient_single_bud_dropout_and_converges_when_genuinely_in_case() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired_conn = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        tracker.seed_connected_generic(&paired_conn, 1_000);
+
+        // Initial complete dual-bud frame (L=100% charging, R=100%)
+        let mut full = sample_packet(0x2420, false, 1);
+        full.left = BatteryReading {
+            level: Some(100),
+            charging: true,
+        };
+        full.right = BatteryReading {
+            level: Some(100),
+            charging: false,
+        };
+        full.case = BatteryReading::UNAVAILABLE;
+        let d0 = tracker
+            .ingest(0xAAA1, full, -48, 1_000, &settings, &paired_conn)
+            .expect("initial full frame accepted");
+        assert_eq!(d0.snapshot.left.level, Some(100));
+        assert!(d0.snapshot.left.charging);
+
+        // Transient single-bud dropout frame (L=None, R=90%) -> MUST hold L=100% and preserve charging!
+        let mut dropout = sample_packet(0x2420, false, 1);
+        dropout.left = BatteryReading::UNAVAILABLE;
+        dropout.right = BatteryReading {
+            level: Some(90),
+            charging: false,
+        };
+        dropout.case = BatteryReading::UNAVAILABLE;
+
+        let d1 = tracker
+            .ingest(0xAAA1, dropout.clone(), -48, 3_000, &settings, &paired_conn)
+            .expect("frame 1 accepted");
+        assert_eq!(d1.snapshot.left.level, Some(100));
+        assert!(d1.snapshot.left.charging);
+        assert_eq!(d1.snapshot.right.level, Some(90));
+
+        // 2nd missing frame after >= 6s sustained absence (3_000 -> 10_000 = 7s) -> converges to None (`--`)!
+        let d2 = tracker
+            .ingest(0xAAA1, dropout.clone(), -48, 10_000, &settings, &paired_conn)
+            .expect("frame 2 converges to unavailable");
+        assert_eq!(d2.snapshot.left.level, None);
+        assert_eq!(d2.snapshot.right.level, Some(90));
+
+        // Left bud returns -> immediately shows real reading again
+        let mut recovered = sample_packet(0x2420, false, 1);
+        recovered.left = BatteryReading {
+            level: Some(90),
+            charging: false,
+        };
+        recovered.right = BatteryReading {
+            level: Some(90),
+            charging: false,
+        };
+        recovered.case = BatteryReading::UNAVAILABLE;
+        let d4 = tracker
+            .ingest(0xAAA1, recovered, -48, 14_000, &settings, &paired_conn)
+            .expect("left bud recovery accepted");
+        assert_eq!(d4.snapshot.left.level, Some(90));
+
+        // Manual refresh immediately clears debounce memory so the very next frame shows real `--`
+        tracker.trigger_manual_refresh(15_000);
+        let d5 = tracker
+            .ingest(0xAAA1, dropout, -48, 15_500, &settings, &paired_conn)
+            .expect("manual refresh shows raw missing state immediately");
+        assert_eq!(d5.snapshot.left.level, None);
+    }
+
+    #[test]
+    fn blocks_partial_peer_rpa_hijack_and_allows_complete_dual_bud_recovery() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired_conn = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        tracker.seed_connected_generic(&paired_conn, 1_000);
+
+        // Both buds active on RPA 0xAAA1 (-49 dBm, L=100%, R=100%)
+        let mut full = sample_packet(0x2420, false, 1);
+        full.left.level = Some(100);
+        full.right.level = Some(100);
+        full.case = BatteryReading::UNAVAILABLE;
+        tracker
+            .ingest(0xAAA1, full, -49, 1_000, &settings, &paired_conn)
+            .expect("dual bud lock established");
+
+        // Peer RPA 0xAAA2 sends a slightly stronger (-48 dBm) partial frame (L=None, R=90%) 4s later
+        // -> MUST NOT hijack the actively tracked dual-bud session!
+        let mut partial_peer = sample_packet(0x2420, false, 1);
+        partial_peer.left = BatteryReading::UNAVAILABLE;
+        partial_peer.right.level = Some(90);
+        partial_peer.case = BatteryReading::UNAVAILABLE;
+        assert!(tracker
+            .ingest(0xAAA2, partial_peer.clone(), -48, 5_000, &settings, &paired_conn)
+            .is_none());
+        assert_eq!(tracker.snapshot(5_000).unwrap().left.level, Some(100));
+
+        // Now test reverse recovery: cold start locks onto partial RPA 0xBBB1 (-48 dBm, L=None, R=90%),
+        // then peer RPA 0xBBB2 sends complete dual-bud frame (-51 dBm, 3 dB weaker, L=90%, R=90%)
+        // -> complete dual-bud report MUST recover immediately!
+        let mut tracker2 = DeviceTracker::new();
+        tracker2.seed_connected_generic(&paired_conn, 1_000);
+        let partial_start = tracker2
+            .ingest(0xBBB1, partial_peer, -48, 1_000, &settings, &paired_conn)
+            .expect("close partial frame displays on cold start");
+        assert_eq!(partial_start.snapshot.left.level, None);
+        assert_eq!(partial_start.snapshot.right.level, Some(90));
+
+        let mut complete_peer = sample_packet(0x2420, false, 1);
+        complete_peer.left.level = Some(90);
+        complete_peer.right.level = Some(90);
+        complete_peer.case = BatteryReading::UNAVAILABLE;
+        let recovered = tracker2
+            .ingest(0xBBB2, complete_peer, -51, 2_000, &settings, &paired_conn)
+            .expect("complete dual-bud peer RPA recovers missing bud even at -3 dB");
+        assert_eq!(recovered.snapshot.left.level, Some(90));
+        assert_eq!(recovered.snapshot.right.level, Some(90));
+    }
+
+    #[test]
+    fn allows_gradual_fast_charge_battery_rise_across_rpa_while_blocking_sudden_neighbor_drop() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired_conn = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
+        tracker.seed_connected_generic(&paired_conn, 1_000);
+
+        let mut initial = sample_packet(0x2420, false, 1);
+        initial.left.level = Some(60);
+        initial.right.level = Some(60);
+        initial.case = BatteryReading::UNAVAILABLE;
+        tracker
+            .ingest(0xAAA1, initial, -46, 1_000, &settings, &paired_conn)
+            .unwrap();
+
+        // 5 minutes (300s) later after brief case top-up, rotated RPA reports 80%/80% (+20% rise) -> allowed!
+        let mut charged = sample_packet(0x2420, false, 1);
+        charged.left.level = Some(80);
+        charged.right.level = Some(80);
+        charged.case = BatteryReading::UNAVAILABLE;
+        let res = tracker
+            .ingest(0xAAA2, charged, -46, 301_000, &settings, &paired_conn)
+            .expect("gradual fast-charge rise over 5 minutes accepted");
+        assert_eq!(res.snapshot.left.level, Some(80));
+
+        // 30s later, neighbor's headset at 20%/20% (-60% drop) MUST still be blocked!
+        let mut neighbor = sample_packet(0x2420, false, 1);
+        neighbor.left.level = Some(20);
+        neighbor.right.level = Some(20);
+        neighbor.case = BatteryReading::UNAVAILABLE;
+        assert!(tracker
+            .ingest(0xBBBB, neighbor, -46, 331_000, &settings, &paired_conn)
+            .is_none());
+    }
+
+    #[test]
+    fn emits_connected_stale_transition_once_past_timeout() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired_conn = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
+        tracker.seed_connected_generic(&paired_conn, 1_000);
+
+        tracker
+            .ingest(0xAAA1, sample_packet(0x2420, false, 1), -48, 2_000, &settings, &paired_conn)
+            .unwrap();
+
+        assert!(tracker.mark_connected_stale_if_needed(20_000).is_none());
+        let stale = tracker
+            .mark_connected_stale_if_needed(35_000)
+            .expect("transitions is_live true -> false once past STALE_TIMEOUT_MS");
+        assert!(!stale.is_live);
+        assert!(tracker.mark_connected_stale_if_needed(40_000).is_none());
+    }
+
+    #[test]
+    fn accepts_case_insert_charging_handoff_even_when_case_rssi_trails_worn_bud_by_2db() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings::default();
+        let paired_conn = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        tracker.seed_connected_generic(&paired_conn, 1_000);
+
+        // Step 1: Worn earbuds broadcast from 0x74A99D8A0D10 at -45 dBm (L=90, R=80, case=None)
+        let mut worn = sample_packet(0x2420, true, 4);
+        worn.left = BatteryReading {
+            level: Some(90),
+            charging: false,
+        };
+        worn.right = BatteryReading {
+            level: Some(80),
+            charging: false,
+        };
+        worn.case = BatteryReading::UNAVAILABLE;
+        tracker
+            .ingest(0x74A9_9D8A_0D10, worn, -45, 10_000, &settings, &paired_conn)
+            .expect("worn earbud frame accepted");
+
+        // Step 2: 4.5s later, user puts buds in case; case RPA 0x7F935FBED1CF broadcasts at -47 dBm (-2 dB)
+        // -> MUST hand off immediately on frame 1 so charging=true shows without a 20s stall!
+        let mut in_case = sample_packet(0x2420, true, 4);
+        in_case.left = BatteryReading {
+            level: Some(90),
+            charging: true,
+        };
+        in_case.right = BatteryReading {
+            level: Some(80),
+            charging: false,
+        };
+        in_case.case = BatteryReading {
+            level: Some(50),
+            charging: true,
+        };
+        let res = tracker
+            .ingest(0x7F93_5FBE_D1CF, in_case, -47, 14_500, &settings, &paired_conn)
+            .expect("case insert packet within 6 dB MUST hand off immediately");
+        assert!(res.snapshot.left.charging);
+        assert_eq!(res.snapshot.case.level, Some(50));
+        assert!(res.snapshot.case.charging);
+        assert!(!res.snapshot.case_cached);
     }
 }

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PanelView } from "./PanelView";
 
+const mockGetSnapshot = vi.fn().mockResolvedValue(null);
+const mockGetAdapterStatus = vi.fn().mockResolvedValue({ status: "active" });
 const mockGetPaired = vi.fn();
 const mockUpdateSettings = vi.fn(async (s) => s);
 const mockGetVolume = vi.fn(async () => ({
@@ -66,9 +68,9 @@ vi.mock("../lib/tauri", () => ({
     PAIRED_UPDATED: "pods://paired-updated",
     SETTINGS_UPDATED: "pods://settings-updated",
   },
-  getSnapshot: vi.fn().mockResolvedValue(null),
+  getSnapshot: () => mockGetSnapshot(),
   getPairedDevices: () => mockGetPaired(),
-  getAdapterStatus: vi.fn().mockResolvedValue({ status: "active" }),
+  getAdapterStatus: () => mockGetAdapterStatus(),
   getSettings: vi.fn().mockResolvedValue({
     popupPosition: "bottom-center",
     popupDurationSecs: 5,
@@ -86,7 +88,7 @@ vi.mock("../lib/tauri", () => ({
   pairBluetoothDevice: () => mockPair(),
   refreshBatteryNow: vi.fn().mockResolvedValue([]),
   openBluetoothSettings: vi.fn().mockResolvedValue(undefined),
-  getAppVersion: vi.fn().mockResolvedValue("0.1.2"),
+  getAppVersion: vi.fn().mockResolvedValue("0.1.3"),
   openExternalUrl: vi.fn().mockResolvedValue(undefined),
   getSystemVolume: () => mockGetVolume(),
   setSystemVolume: (level: number) => mockSetVolume(level),
@@ -101,6 +103,8 @@ vi.mock("../lib/tauri", () => ({
 describe("PanelView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetSnapshot.mockResolvedValue(null);
+    mockGetAdapterStatus.mockResolvedValue({ status: "active" });
   });
 
   it("shows empty first-run screen with Go-to-Pair CTA when no headphones are paired", async () => {
@@ -171,7 +175,7 @@ describe("PanelView", () => {
       document.querySelectorAll(".settings-card .setting-label")
     ).map((el) => el.textContent);
     expect(settingLabels[settingLabels.length - 1]).toBe("语言 / Language");
-    expect(screen.getByText("PodsPal · 版本 v0.1.2")).toBeInTheDocument();
+    expect(screen.getByText("PodsPal · 版本 v0.1.3")).toBeInTheDocument();
     expect(screen.getByText("github.com/Achilles822/podspal")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "在浏览器打开 GitHub 项目主页" })).toBeInTheDocument();
 
@@ -249,5 +253,53 @@ describe("PanelView", () => {
     fireEvent.click(screen.getByRole("button", { name: "设备管理" }));
     expect(await screen.findByText("已配对耳机")).toBeInTheDocument();
     expect(screen.getByText("已连接 · 85%")).toBeInTheDocument();
+  });
+
+  it("re-syncs latest snapshot and adapter status when panel window regains focus", async () => {
+    mockGetPaired.mockResolvedValue([
+      {
+        mac: "40B3FA12093A",
+        modelId: 0x2420,
+        name: "洋的AirPods Pro",
+        connected: true,
+        isApple: true,
+        category: "air-pods-pro",
+        batteryLevel: null,
+      },
+    ]);
+    mockGetAdapterStatus.mockResolvedValueOnce({
+      status: "error",
+      message: "蓝牙监听已中断，正在自动恢复",
+    });
+
+    render(<PanelView />);
+    expect(await screen.findByText("监听异常")).toBeInTheDocument();
+
+    mockGetAdapterStatus.mockResolvedValue({ status: "active" });
+    mockGetSnapshot.mockResolvedValue({
+      mac: "40B3FA12093A",
+      modelId: 0x2420,
+      modelName: "洋的AirPods Pro",
+      category: "air-pods-pro",
+      isSingleUnit: false,
+      left: { level: 90, charging: false },
+      right: { level: 90, charging: false },
+      case: { level: 30, charging: false },
+      caseCached: true,
+      lidOpen: false,
+      lidCounter: 1,
+      accentHex: "#5AC8FA",
+      rssi: -48,
+      lastSeenMs: Date.now(),
+      isLive: true,
+    });
+
+    fireEvent.focus(window);
+
+    await waitFor(() => {
+      expect(screen.getByText("蓝牙监听中")).toBeInTheDocument();
+      expect(screen.getAllByText("90%")).toHaveLength(2);
+      expect(screen.getByText("30%")).toBeInTheDocument();
+    });
   });
 });

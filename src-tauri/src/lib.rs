@@ -175,6 +175,12 @@ fn process_packet(app: &AppHandle, ble_addr: u64, packet: ParsedApplePacket, rss
         if decision.should_popup {
             let _ = app.emit(EVENT_POPUP_TRIGGER, &decision.snapshot);
             show_popup_no_activate(app, settings.popup_position);
+            // Boost BLE scanning to Active for 10s off the WinRT callback thread so taking
+            // earbuds out of the case updates charging -> non-charging within ~1s.
+            let app_for_boost = app.clone();
+            std::thread::spawn(move || {
+                trigger_active_battery_sync(&app_for_boost, 10);
+            });
         }
     }
 }
@@ -249,25 +255,55 @@ fn trigger_manual_battery_refresh(app: &AppHandle, burst_secs: u64) {
 }
 
 fn trigger_active_battery_sync_inner(app: &AppHandle, burst_secs: u64, force_unlock: bool) {
+    let ts = now_ms();
+    if crate::ble::trace::is_enabled() {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SyncTriggerTrace {
+            ts: u64,
+            kind: &'static str,
+            burst_secs: u64,
+            force_unlock: bool,
+        }
+        crate::ble::trace::record(&SyncTriggerTrace {
+            ts,
+            kind: "sync_trigger",
+            burst_secs,
+            force_unlock,
+        });
+    }
     let state = app.state::<AppState>();
     if let Ok(mut tracker) = state.tracker.lock() {
         if force_unlock {
-            tracker.trigger_manual_refresh(now_ms());
+            tracker.trigger_manual_refresh(ts);
         } else {
-            tracker.trigger_fast_sync(now_ms());
+            tracker.trigger_fast_sync(ts);
         }
     }
     if let Ok(guard) = state.watcher.lock() {
         if let Some(watcher) = guard.as_ref() {
-            watcher.boost_active_scan(Duration::from_secs(burst_secs));
+            watcher.boost_active_scan(Duration::from_secs(burst_secs), force_unlock);
         }
     };
 }
 
+fn sync_panel_ble_mode(app: &AppHandle, visible: bool) {
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        let state = app_handle.state::<AppState>();
+        if let Ok(guard) = state.watcher.lock() {
+            if let Some(watcher) = guard.as_ref() {
+                watcher.set_panel_visible(visible);
+            }
+        };
+    });
+}
+
 /// When the user opens the tray panel while an Apple headset is connected and battery telemetry
-/// is missing or older than 8 seconds, automatically wake up a 6-second Active BLE scan so
-/// fresh battery readings arrive right away without needing a manual refresh click.
+/// is missing or older than 2 seconds, automatically wake up an 8-second non-disruptive Active
+/// BLE scan so fresh battery & charging-state changes arrive right away.
 fn wake_ble_for_panel_open(app: &AppHandle) {
+    sync_panel_ble_mode(app, true);
     let state = app.state::<AppState>();
     let has_connected_apple = state
         .paired_devices
@@ -282,9 +318,9 @@ fn wake_ble_for_panel_open(app: &AppHandle) {
         .lock()
         .ok()
         .and_then(|t| t.last_seen_age_ms(now_ms()))
-        .is_none_or(|age| age > 8_000);
+        .is_none_or(|age| age > 2_000);
     if needs_fresh {
-        trigger_active_battery_sync(app, 6);
+        trigger_active_battery_sync(app, 8);
     }
 }
 
@@ -397,7 +433,7 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
     latest
 }
 
-fn start_or_restart_ble(app: &AppHandle) -> AdapterStatus {
+fn start_or_restart_ble(app: &AppHandle, initial_boost: Option<Duration>) -> AdapterStatus {
     let state = app.state::<AppState>();
 
     if let Ok(mut guard) = state.watcher.lock() {
@@ -426,7 +462,12 @@ fn start_or_restart_ble(app: &AppHandle) -> AdapterStatus {
         .map(|list| list.iter().any(|d| d.is_apple && d.connected))
         .unwrap_or(false);
 
-    match BleWatcherHandle::start(on_packet, on_status.clone(), !any_apple_connected) {
+    match BleWatcherHandle::start(
+        on_packet,
+        on_status.clone(),
+        !any_apple_connected,
+        initial_boost,
+    ) {
         Ok(handle) => {
             if let Ok(mut guard) = state.watcher.lock() {
                 *guard = Some(handle);
@@ -521,12 +562,14 @@ fn setup_tray(
                     return;
                 }
                 toggle_panel(app);
-                if app
+                let visible = app
                     .get_webview_window(PANEL_LABEL)
                     .and_then(|w| w.is_visible().ok())
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                if visible {
                     wake_ble_for_panel_open(app);
+                } else {
+                    sync_panel_ble_mode(app, false);
                 }
             }
         });
@@ -614,6 +657,7 @@ fn dismiss_popup(app: AppHandle) {
 #[tauri::command]
 fn hide_panel_window(app: AppHandle) {
     hide_panel(&app);
+    sync_panel_ble_mode(&app, false);
 }
 
 #[tauri::command]
@@ -633,7 +677,7 @@ async fn restart_ble_watcher(app: AppHandle) -> AdapterStatus {
         refresh_paired_devices(&app_for_refresh, true);
     })
     .await;
-    start_or_restart_ble(&app)
+    start_or_restart_ble(&app, None)
 }
 
 #[tauri::command]
@@ -869,9 +913,14 @@ async fn refresh_battery_now(app: AppHandle) -> Vec<PairedAppleDevice> {
             .unwrap_or(true)
     };
     if need_restart {
-        let _ = start_or_restart_ble(&app);
+        let state = app.state::<AppState>();
+        if let Ok(mut tracker) = state.tracker.lock() {
+            tracker.trigger_manual_refresh(now_ms());
+        }
+        let _ = start_or_restart_ble(&app, Some(Duration::from_secs(10)));
+    } else {
+        trigger_manual_battery_refresh(&app, 10);
     }
-    trigger_manual_battery_refresh(&app, 10);
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || refresh_paired_devices(&app_clone, true))
         .await
@@ -941,12 +990,17 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_panel(app);
+            wake_ble_for_panel_open(app);
         }))
         .setup(|app| {
             let config_dir = app
                 .path()
                 .app_config_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("podspal"));
+            let trace_path = crate::ble::trace::init_trace_file(&config_dir);
+            if let Some(ref p) = trace_path {
+                eprintln!("[PodsPal][BLE] trace file: {}", p.display());
+            }
             let settings_path = config_dir.join("settings.json");
             let case_cache_path = config_dir.join("case_cache.json");
             let loaded_settings = load_settings(&settings_path);
@@ -1030,6 +1084,7 @@ pub fn run() {
                         }
                         state.last_panel_blur_ms.store(now, Ordering::SeqCst);
                         hide_panel(&panel_app);
+                        sync_panel_ble_mode(&panel_app, false);
                     }
                 });
             }
@@ -1041,18 +1096,22 @@ pub fn run() {
                 update_tray_tooltip(handle, init_snap.as_ref());
             }
 
-            let _ = start_or_restart_ble(handle);
-            {
+            let has_connected_apple = {
                 let state = handle.state::<AppState>();
-                let has_connected_apple = state
+                let connected = state
                     .paired_devices
                     .lock()
                     .map(|list| list.iter().any(|d| d.is_apple && d.connected))
                     .unwrap_or(false);
-                if has_connected_apple {
-                    trigger_active_battery_sync(handle, 6);
+                if connected {
+                    if let Ok(mut tracker) = state.tracker.lock() {
+                        tracker.trigger_fast_sync(now_ms());
+                    }
                 }
-            }
+                connected
+            };
+            let initial_boost = has_connected_apple.then_some(Duration::from_secs(6));
+            let _ = start_or_restart_ble(handle, initial_boost);
 
             // Background task: expire stale device snapshots & sync paired/connection status
             // every 2s so closing the lid (Classic BT drop) resets LidTracker promptly.
@@ -1062,15 +1121,26 @@ pub fn run() {
                 loop {
                     interval.tick().await;
                     let state = bg_app.state::<AppState>();
+                    let now = now_ms();
 
-                    let expired = state
+                    let (expired, stale_connected) = state
                         .tracker
                         .lock()
-                        .map(|mut t| t.expire_stale(now_ms()))
-                        .unwrap_or(false);
+                        .map(|mut t| {
+                            let exp = t.expire_stale(now);
+                            let stale = if exp {
+                                None
+                            } else {
+                                t.mark_connected_stale_if_needed(now)
+                            };
+                            (exp, stale)
+                        })
+                        .unwrap_or((false, None));
                     if expired {
                         update_tray_tooltip(&bg_app, None);
                         let _ = bg_app.emit(EVENT_STATE_UPDATED, Option::<PodsSnapshot>::None);
+                    } else if let Some(snap) = stale_connected {
+                        let _ = bg_app.emit(EVENT_STATE_UPDATED, Some(&snap));
                     }
 
                     let refresh_app = bg_app.clone();
