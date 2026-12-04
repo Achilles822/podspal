@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import pkg from "../../package.json";
 
 import {
   DEFAULT_SETTINGS,
@@ -118,7 +119,7 @@ export async function openBluetoothSettings(): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "0.1.0";
+  if (!isTauriRuntime()) return pkg.version;
   return invoke<string>("get_app_version");
 }
 
