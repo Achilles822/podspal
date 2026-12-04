@@ -8,10 +8,12 @@ use crate::settings::CachedCaseBattery;
 /// so the panel returns cleanly to its "耳机未在附近" state.
 pub const STALE_TIMEOUT_MS: u64 = 30_000;
 /// Maximum window between consecutive confirmation frames for a lid-open transition.
-const CONFIRM_WINDOW_MS: u64 = 3_000;
-/// Minimum RSSI required when accepting an open-case packet from a currently-disconnected model,
-/// preventing nearby strangers wearing the same popular AirPods model from spoofing the panel.
-const DISCONNECTED_OPEN_CASE_MIN_RSSI: i16 = -58;
+/// Set generously (8s) so Passive BLE scan duty cycles on Windows still confirm reliably.
+const CONFIRM_WINDOW_MS: u64 = 8_000;
+/// If no open-case BLE packet is seen for this long (e.g. user closed the lid and AirPods
+/// stopped advertising before a closed-lid packet arrived), reset lid state to Unknown so the
+/// next lid open always triggers a fresh popup (matching AirPodsDesktop LidTracker semantics).
+const LID_SILENCE_RESET_MS: u64 = 12_000;
 /// Minimum RSSI for a high-confidence close-range open-case lock / takeover.
 const CLOSE_CASE_LOCK_MIN_RSSI: i16 = -55;
 /// Minimum RSSI to cache an unpaired pairing-mode open-case beacon for post-pairing hydration.
@@ -64,17 +66,29 @@ pub enum GenericSyncOutcome {
     Cleared,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppleConnectionDelta {
+    pub newly_connected_models: Vec<u16>,
+    pub any_apple_connected: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PendingOpen {
     lid_counter: u8,
     first_seen_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct DeviceHistory {
-    last_lid_open: bool,
-    last_lid_counter: u8,
-    pending_open: Option<PendingOpen>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LidState {
+    /// No known lid state (cold start, after disconnect, or after prolonged silence).
+    #[default]
+    Unknown,
+    /// Case lid was explicitly observed closed.
+    Closed,
+    /// Earbuds are out of the case (no live case battery), so lid state is unobservable.
+    Unobservable,
+    /// Case lid is currently observed open with a given rolling counter.
+    Open { lid_counter: u8 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -105,7 +119,10 @@ struct ModelSession {
     locked: Option<LockedAddr>,
     last_verified_battery: Option<VerifiedBattery>,
     candidates: HashMap<u64, CandidateAddr>,
-    history_by_addr: HashMap<u64, DeviceHistory>,
+    /// Model-level lid state (immune to AirPods BLE RPA rotations and L/R alternating beacons).
+    lid_state: LidState,
+    last_lid_open_ms: u64,
+    pending_open: Option<PendingOpen>,
 }
 
 impl ModelSession {
@@ -210,6 +227,7 @@ pub struct DeviceTracker {
     current: Option<PodsSnapshot>,
     sessions_by_model: HashMap<u16, ModelSession>,
     known_paired_macs: HashSet<String>,
+    known_connected_apple: HashSet<String>,
     known_connected_generic: HashSet<String>,
     recent_unpaired_open_case: HashMap<u16, RecentUnpairedPacket>,
     case_cache_by_mac: HashMap<String, CachedCaseBattery>,
@@ -274,6 +292,11 @@ impl DeviceTracker {
             .filter(|d| d.is_apple)
             .map(|d| d.mac.clone())
             .collect();
+        self.known_connected_apple = paired_devices
+            .iter()
+            .filter(|d| d.is_apple && d.connected)
+            .map(|d| d.mac.clone())
+            .collect();
         self.known_connected_generic = paired_devices
             .iter()
             .filter(|d| !d.is_apple && d.connected)
@@ -284,6 +307,55 @@ impl DeviceTracker {
             if let Some(dev) = paired_devices.iter().find(|d| !d.is_apple && d.connected) {
                 self.current = Some(generic_snapshot(dev, now_ms));
             }
+        }
+    }
+
+    /// Synchronizes Classic Bluetooth connection transitions for paired Apple headsets.
+    ///
+    /// When AirPods close their lid, they typically drop the Bluetooth connection before a
+    /// `closed` BLE packet reaches Windows. Resetting `lid_state` and stale BLE address locks
+    /// on disconnect (mirroring `AirPodsDesktop::LidTracker::Reset`) ensures the next lid open
+    /// always triggers a fresh popup immediately.
+    pub fn sync_apple_connections(
+        &mut self,
+        paired_devices: &[PairedAppleDevice],
+    ) -> AppleConnectionDelta {
+        let next_connected: HashSet<String> = paired_devices
+            .iter()
+            .filter(|d| d.is_apple && d.connected)
+            .map(|d| d.mac.clone())
+            .collect();
+
+        let mut newly_connected_models = Vec::new();
+        let mut newly_disconnected_models = Vec::new();
+
+        for dev in paired_devices.iter().filter(|d| d.is_apple && d.model_id != 0) {
+            let was_connected = self.known_connected_apple.contains(&dev.mac);
+            if dev.connected && !was_connected {
+                newly_connected_models.push(dev.model_id);
+            } else if !dev.connected && was_connected {
+                newly_disconnected_models.push(dev.model_id);
+            }
+        }
+
+        self.known_connected_apple = next_connected;
+
+        for model_id in newly_disconnected_models {
+            let still_connected = paired_devices
+                .iter()
+                .any(|d| d.is_apple && d.model_id == model_id && d.connected);
+            if !still_connected {
+                if let Some(session) = self.sessions_by_model.get_mut(&model_id) {
+                    session.lid_state = LidState::Unknown;
+                    session.pending_open = None;
+                    session.locked = None;
+                }
+            }
+        }
+
+        AppleConnectionDelta {
+            newly_connected_models,
+            any_apple_connected: !self.known_connected_apple.is_empty(),
         }
     }
 
@@ -356,6 +428,13 @@ impl DeviceTracker {
                     d.snapshot.rssi = recent.rssi;
                     // Initial hydration right after pairing updates the panel cleanly without a duplicate popup.
                     d.should_popup = false;
+                    if let Some(session) = self.sessions_by_model.get_mut(&dev.model_id) {
+                        session.lid_state = LidState::Open {
+                            lid_counter: d.snapshot.lid_counter,
+                        };
+                        session.last_lid_open_ms = now_ms;
+                        session.pending_open = None;
+                    }
                     return decision;
                 }
             }
@@ -536,17 +615,14 @@ impl DeviceTracker {
         let preferred_name = preferred_device.map(|d| d.name.as_str()).unwrap_or_default();
         let preferred_mac = preferred_device.map(|d| d.mac.clone());
 
-        if is_connected {
-            if rssi < settings.rssi_threshold {
-                return None;
-            }
-        } else {
-            // Device is NOT connected to this PC: only accept close-range open-case packets
-            // that include a valid charging-case reading, blocking strangers wearing the same model.
-            let min_rssi = settings.rssi_threshold.max(DISCONNECTED_OPEN_CASE_MIN_RSSI);
-            if !has_valid_case_open || rssi < min_rssi {
-                return None;
-            }
+        if rssi < settings.rssi_threshold {
+            return None;
+        }
+        if !is_connected && !has_valid_case_open {
+            // Device is NOT connected to this PC: ignore earbud-only packets (strangers wearing
+            // the same AirPods model have `case.level == None`), while honoring the user's
+            // configured `rssi_threshold` for genuine open-case packets.
+            return None;
         }
 
         let model_id = packet.model_id;
@@ -557,13 +633,16 @@ impl DeviceTracker {
             .is_none_or(|snap| now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS);
         let session = self.sessions_by_model.entry(model_id).or_default();
         let candidate = session.record_candidate(ble_addr, rssi, now_ms);
-        // When connected and explicitly waiting for battery (or in fast-sync), opening the case lid
-        // at any accepted RSSI refreshes immediately; otherwise require close range (>= -55 dBm).
+        let strongest_recent = session.is_strongest_recent(ble_addr, now_ms);
+        // Any open-case broadcast from the strongest nearby transmitter within `settings.rssi_threshold`
+        // qualifies to establish or refresh a case-verified lock (blocking weaker distant strangers).
         let is_close_case_open = has_valid_case_open
+            && strongest_recent
             && (rssi >= CLOSE_CASE_LOCK_MIN_RSSI
-                || (is_connected
-                    && (waiting_for_battery || in_fast_sync)
-                    && session.is_strongest_recent(ble_addr, now_ms)));
+                || !is_connected
+                || waiting_for_battery
+                || in_fast_sync
+                || candidate.frame_count >= 2);
 
         let accepted_transmitter = match session.locked {
             Some(mut locked) if locked.ble_addr == ble_addr => {
@@ -575,15 +654,16 @@ impl DeviceTracker {
             }
             Some(locked) => {
                 let locked_still_active = now_ms.saturating_sub(locked.last_seen_ms) <= ADDR_HOLD_MS;
-                // AirPods Pro 2 charging case often uses a distinct BLE RPA from the worn earbuds,
-                // so a close open-lid broadcast (2 frames, or 1 frame when waiting/fast-sync)
-                // should reliably refresh the panel without getting blocked by the old earbud RPA.
+                // AirPods Pro 2 charging case and opposite bud frequently broadcast from a distinct
+                // BLE RPA. Allow a strongest-nearby open-case broadcast to take over cleanly while
+                // keeping weaker neighbors locked out.
                 let can_override_case = is_close_case_open
-                    && (candidate.frame_count >= 2 || waiting_for_battery || in_fast_sync)
-                    && (!locked.case_verified
+                    && (rssi >= CLOSE_CASE_LOCK_MIN_RSSI
                         || waiting_for_battery
                         || in_fast_sync
-                        || rssi >= CLOSE_CASE_LOCK_MIN_RSSI);
+                        || !locked.case_verified
+                        || session.pending_open.is_some()
+                        || candidate.frame_count >= 2);
                 // If an unverified weak lock (e.g. a -62 dBm neighbor picked up on cold start)
                 // is active, immediately preempt it once a much closer headset (>= -54 dBm and
                 // >= 8 dB stronger) confirms 2+ frames.
@@ -591,7 +671,7 @@ impl DeviceTracker {
                     && candidate.frame_count >= 2
                     && candidate.ema_rssi >= CLOSE_OWNED_MIN_RSSI
                     && candidate.ema_rssi >= locked.ema_rssi + STRONGER_PREEMPT_DELTA_DB
-                    && session.is_strongest_recent(ble_addr, now_ms);
+                    && strongest_recent;
                 // During an unverified RPA handoff, a previously close headset does not suddenly
                 // jump >= 10 dB weaker to office-neighbor distance.
                 let passes_rssi_handoff = locked.ema_rssi < CLOSE_OWNED_MIN_RSSI
@@ -720,67 +800,57 @@ impl DeviceTracker {
             packet.model_name = preferred_name.to_string();
         }
 
-        let confirmed_open_edge = match session.history_by_addr.get_mut(&ble_addr) {
-            None => {
-                // If an unconnected paired device opens its case right next to the PC,
-                // start confirmation tracking so a real 2-frame lid-open can still pop up.
-                let pending = if !is_connected && has_valid_case_open {
-                    Some(PendingOpen {
-                        lid_counter: packet.lid_counter,
-                        first_seen_ms: now_ms,
-                    })
-                } else {
-                    None
-                };
-                session.history_by_addr.insert(
-                    ble_addr,
-                    DeviceHistory {
-                        last_lid_open: if pending.is_some() {
-                            false
-                        } else {
-                            packet.lid_open
-                        },
-                        last_lid_counter: packet.lid_counter,
-                        pending_open: pending,
-                    },
-                );
-                false
-            }
-            Some(history) => {
-                if !has_valid_case_open {
-                    history.last_lid_open = packet.lid_open;
-                    history.last_lid_counter = packet.lid_counter;
-                    history.pending_open = None;
-                    false
-                } else {
-                    let is_transition = !history.last_lid_open
-                        || history.last_lid_counter != packet.lid_counter;
+        // Model-level LidTracker (immune to rotating BLE RPAs & L/R alternating broadcasts):
+        // If no open-case frame arrived for LID_SILENCE_RESET_MS, treat the lid as Unknown so
+        // reopening the case after a quiet period always triggers a popup.
+        if matches!(session.lid_state, LidState::Open { .. })
+            && now_ms.saturating_sub(session.last_lid_open_ms) > LID_SILENCE_RESET_MS
+        {
+            session.lid_state = LidState::Unknown;
+            session.pending_open = None;
+        }
 
-                    if is_transition {
-                        match history.pending_open {
-                            Some(pending)
-                                if pending.lid_counter == packet.lid_counter
-                                    && now_ms.saturating_sub(pending.first_seen_ms)
-                                        <= CONFIRM_WINDOW_MS =>
-                            {
-                                history.last_lid_open = true;
-                                history.last_lid_counter = packet.lid_counter;
-                                history.pending_open = None;
-                                true
-                            }
-                            _ => {
-                                history.pending_open = Some(PendingOpen {
-                                    lid_counter: packet.lid_counter,
-                                    first_seen_ms: now_ms,
-                                });
-                                false
-                            }
-                        }
-                    } else {
-                        history.pending_open = None;
+        let confirmed_open_edge = if !has_valid_case_open {
+            if !packet.is_single_unit {
+                session.lid_state = if packet.lid_open {
+                    LidState::Unobservable
+                } else {
+                    LidState::Closed
+                };
+            }
+            session.pending_open = None;
+            false
+        } else {
+            session.last_lid_open_ms = now_ms;
+            let is_transition = match session.lid_state {
+                LidState::Unknown | LidState::Closed | LidState::Unobservable => true,
+                LidState::Open { lid_counter } => lid_counter != packet.lid_counter,
+            };
+
+            if is_transition {
+                match session.pending_open {
+                    Some(pending)
+                        if pending.lid_counter == packet.lid_counter
+                            && now_ms.saturating_sub(pending.first_seen_ms)
+                                <= CONFIRM_WINDOW_MS =>
+                    {
+                        session.lid_state = LidState::Open {
+                            lid_counter: packet.lid_counter,
+                        };
+                        session.pending_open = None;
+                        true
+                    }
+                    _ => {
+                        session.pending_open = Some(PendingOpen {
+                            lid_counter: packet.lid_counter,
+                            first_seen_ms: now_ms,
+                        });
                         false
                     }
                 }
+            } else {
+                session.pending_open = None;
+                false
             }
         };
 
@@ -859,6 +929,10 @@ impl DeviceTracker {
         };
         if now_ms.saturating_sub(snap.last_seen_ms) > STALE_TIMEOUT_MS {
             self.current = None;
+            for session in self.sessions_by_model.values_mut() {
+                session.lid_state = LidState::Unknown;
+                session.pending_open = None;
+            }
             return true;
         }
         false
@@ -989,9 +1063,9 @@ mod tests {
             .is_none());
         assert!(tracker.snapshot(1_000).is_none());
 
-        // Even with case battery, a distant packet (-63 dBm < -58 dBm) while disconnected is ignored
+        // Even with case battery, a packet weaker than user's rssi_threshold (-70 < -65 dBm) is ignored
         assert!(tracker
-            .ingest(0xBBBB, sample_packet(0x2420, true, 1), -63, 1_500, &settings, &paired)
+            .ingest(0xBBBB, sample_packet(0x2420, true, 1), -70, 1_500, &settings, &paired)
             .is_none());
     }
 
@@ -1090,7 +1164,7 @@ mod tests {
     fn closer_owned_headset_preempts_weak_neighbor_and_blocks_distant_single_bud_hijack() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         let mut neighbor = sample_packet(0x2420, false, 1);
         neighbor.left = BatteryReading::UNAVAILABLE;
@@ -1495,7 +1569,7 @@ mod tests {
     fn unpair_and_repair_clears_stale_lock_and_hydrates_even_after_delayed_vid_pid() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let initial_paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let initial_paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
         tracker.seed_connected_generic(&initial_paired, 1_000);
 
         // Lock onto old BLE address before unpairing
@@ -1520,7 +1594,7 @@ mod tests {
         let provisional = vec![PairedAppleDevice {
             mac: "40B3FA120900".into(),
             model_id: 0,
-            name: "洋的AirPods Pro".into(),
+            name: "我的AirPods Pro".into(),
             connected: false,
             is_apple: false,
             category: HeadphoneCategory::GenericBuds,
@@ -1531,7 +1605,7 @@ mod tests {
             .is_none());
 
         // Poll 2: VID/PID resolves -> hydrate_newly_paired must STILL fire and display battery!
-        let resolved = paired_list(&[(0x2420, "洋的AirPods Pro", false)]);
+        let resolved = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
         let hydrated = tracker
             .hydrate_newly_paired(&resolved, 7_000, &settings)
             .expect("hydrates immediately once VID/PID resolves");
@@ -1544,7 +1618,7 @@ mod tests {
     fn open_lid_and_manual_refresh_recover_immediately_when_waiting_for_battery() {
         let mut tracker = DeviceTracker::new();
         let settings = AppSettings::default();
-        let paired = paired_list(&[(0x2420, "洋的AirPods Pro", true)]);
+        let paired = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
 
         // Initially locked onto earbud RPA 0xAAAA
         tracker
@@ -1578,5 +1652,75 @@ mod tests {
             .ingest(0xDDDD, fresh_bud, -50, 76_500, &settings, &paired)
             .expect("manual refresh unlocks stale RPA and accepts frame 1 at -50 dBm");
         assert_eq!(refreshed.snapshot.left.level, Some(60));
+    }
+
+    #[test]
+    fn pops_up_on_open_lid_at_user_rssi_threshold_and_across_rotated_rpas() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings {
+            rssi_threshold: -75,
+            cooldown_secs: 15,
+            ..Default::default()
+        };
+        let paired_disc = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
+
+        // User opens lid on desk at -64 dBm (weaker than old hardcoded -58 dBm, within user's -75 dBm):
+        // Even if Left bud (0xAAA1) sends frame 1 and Right bud/Case (0xAAA2) sends frame 2,
+        // model-level LidTracker confirms & triggers popup cleanly!
+        let f1 = tracker
+            .ingest(0xAAA1, sample_packet(0x2420, true, 4), -64, 1_000, &settings, &paired_disc)
+            .expect("desk-range open-lid frame 1 accepted under -75 dBm threshold");
+        assert!(!f1.should_popup);
+
+        let f2 = tracker
+            .ingest(0xAAA2, sample_packet(0x2420, true, 4), -64, 1_180, &settings, &paired_disc)
+            .expect("open-lid frame 2 from peer RPA accepted");
+        assert!(f2.should_popup);
+    }
+
+    #[test]
+    fn resets_lid_state_on_disconnect_and_silence_so_reopening_always_pops_up() {
+        let mut tracker = DeviceTracker::new();
+        let settings = AppSettings {
+            cooldown_secs: 10,
+            ..Default::default()
+        };
+        let paired_conn = paired_list(&[(0x2420, "我的AirPods Pro", true)]);
+        let paired_disc = paired_list(&[(0x2420, "我的AirPods Pro", false)]);
+        tracker.seed_connected_generic(&paired_conn, 1_000);
+
+        // 1. Open lid while already connected (new case RPA 0xAAA1) -> MUST pop up on 2nd frame!
+        let d1 = tracker
+            .ingest(0xAAA1, sample_packet(0x2420, true, 2), -50, 2_000, &settings, &paired_conn)
+            .unwrap();
+        assert!(!d1.should_popup);
+        let d2 = tracker
+            .ingest(0xAAA1, sample_packet(0x2420, true, 2), -50, 2_150, &settings, &paired_conn)
+            .unwrap();
+        assert!(d2.should_popup);
+
+        // 2. User closes lid -> AirPods drop Bluetooth BEFORE any `closed` BLE packet arrives!
+        let delta = tracker.sync_apple_connections(&paired_disc);
+        assert!(!delta.any_apple_connected);
+
+        // 3. 15s later user opens lid again (same lid_counter=2, new RPA 0xBBB2) -> MUST pop up!
+        let r1 = tracker
+            .ingest(0xBBB2, sample_packet(0x2420, true, 2), -52, 17_000, &settings, &paired_disc)
+            .unwrap();
+        assert!(!r1.should_popup);
+        let r2 = tracker
+            .ingest(0xBBB2, sample_packet(0x2420, true, 2), -52, 17_120, &settings, &paired_disc)
+            .unwrap();
+        assert!(r2.should_popup);
+
+        // 4. Even without disconnecting, 15s of silence (> LID_SILENCE_RESET_MS) resets lid state -> re-open pops up!
+        let s1 = tracker
+            .ingest(0xCCC3, sample_packet(0x2420, true, 2), -50, 35_000, &settings, &paired_conn)
+            .unwrap();
+        assert!(!s1.should_popup);
+        let s2 = tracker
+            .ingest(0xCCC3, sample_packet(0x2420, true, 2), -50, 35_150, &settings, &paired_conn)
+            .unwrap();
+        assert!(s2.should_popup);
     }
 }

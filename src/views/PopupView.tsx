@@ -23,27 +23,34 @@ const TICK_MS = 100;
 
 export function PopupView() {
   const [snapshot, setSnapshot] = useState<PodsSnapshot | null>(null);
+  const [isOpen, setIsOpen] = useState(false);
   const [pairedDevices, setPairedDevices] = useState<PairedAppleDevice[]>([]);
   const [language, setLanguage] = useState<AppLanguage>(DEFAULT_SETTINGS.language);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [durationMs, setDurationMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [remainingMs, setRemainingMs] = useState(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const [renderKey, setRenderKey] = useState(0);
+
+  const durationMsRef = useRef(DEFAULT_SETTINGS.popupDurationSecs * 1000);
   const pausedRef = useRef(false);
   const busyRef = useRef(false);
-  const dismissedRef = useRef(false);
+  const dismissedRef = useRef(true);
+  const triggerSeqRef = useRef(0);
 
   const handleDismiss = useCallback(() => {
     if (dismissedRef.current) return;
     dismissedRef.current = true;
+    setIsOpen(false);
     void dismissPopup();
   }, []);
 
   const resetCountdown = useCallback((totalMs: number) => {
     dismissedRef.current = false;
     pausedRef.current = false;
+    durationMsRef.current = totalMs;
     setDurationMs(totalMs);
     setRemainingMs(totalMs);
+    setIsOpen(true);
     setRenderKey((k) => k + 1);
   }, []);
 
@@ -61,6 +68,7 @@ export function PopupView() {
       setPairedDevices(paired);
       setLanguage(settings.language ?? DEFAULT_SETTINGS.language);
       const total = settings.popupDurationSecs * 1000;
+      durationMsRef.current = total;
       setDurationMs(total);
       setRemainingMs(total);
     }
@@ -81,17 +89,33 @@ export function PopupView() {
 
     subscribeEvent<AppSettings>(EVENTS.SETTINGS_UPDATED, (next) => {
       setLanguage(next.language ?? DEFAULT_SETTINGS.language);
+      const total = next.popupDurationSecs * 1000;
+      durationMsRef.current = total;
+      setDurationMs(total);
     }).then((fn) => unlisteners.push(fn));
 
-    subscribeEvent<PodsSnapshot>(EVENTS.POPUP_TRIGGER, async (next) => {
+    subscribeEvent<PodsSnapshot>(EVENTS.POPUP_TRIGGER, (next) => {
+      // Arm visibility & countdown SYNCHRONOUSLY before any async IPC calls so a slow
+      // Bluetooth device refresh never races with a stale hidden-window timer.
+      const seq = ++triggerSeqRef.current;
       setSnapshot(next);
-      const [latestSettings, latestPaired] = await Promise.all([
-        getSettings(),
-        getPairedDevices(),
-      ]);
-      setPairedDevices(latestPaired);
-      setLanguage(latestSettings.language ?? DEFAULT_SETTINGS.language);
-      resetCountdown(latestSettings.popupDurationSecs * 1000);
+      resetCountdown(durationMsRef.current);
+
+      void Promise.all([getSettings(), getPairedDevices()]).then(
+        ([latestSettings, latestPaired]) => {
+          if (!mounted || triggerSeqRef.current !== seq || dismissedRef.current) {
+            return;
+          }
+          setPairedDevices(latestPaired);
+          setLanguage(latestSettings.language ?? DEFAULT_SETTINGS.language);
+          const nextTotal = latestSettings.popupDurationSecs * 1000;
+          if (nextTotal !== durationMsRef.current) {
+            durationMsRef.current = nextTotal;
+            setDurationMs(nextTotal);
+            setRemainingMs(nextTotal);
+          }
+        }
+      );
     }).then((fn) => unlisteners.push(fn));
 
     return () => {
@@ -101,7 +125,8 @@ export function PopupView() {
   }, [resetCountdown]);
 
   useEffect(() => {
-    if (!snapshot) return;
+    // Only tick the auto-dismiss countdown when the popup was explicitly triggered open.
+    if (!isOpen || !snapshot) return;
 
     const timer = window.setInterval(() => {
       if (pausedRef.current || busyRef.current || dismissedRef.current) return;
@@ -116,7 +141,7 @@ export function PopupView() {
     }, TICK_MS);
 
     return () => window.clearInterval(timer);
-  }, [snapshot, renderKey, handleDismiss]);
+  }, [isOpen, snapshot, renderKey, handleDismiss]);
 
   if (!snapshot) {
     return null;

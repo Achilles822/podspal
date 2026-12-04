@@ -20,11 +20,22 @@ mod platform {
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::Streams::{DataReader, IBuffer};
 
+    /// Wraps a WinRT `BluetoothLEAdvertisementWatcher` (agile object) so it can be shared
+    /// with the auto-recovery thread when Windows suspends/aborts scanning after sleep/wake.
+    #[derive(Clone)]
+    struct SendWatcher(BluetoothLEAdvertisementWatcher);
+    unsafe impl Send for SendWatcher {}
+    unsafe impl Sync for SendWatcher {}
+
     pub struct BleWatcherHandle {
-        watcher: BluetoothLEAdvertisementWatcher,
+        watcher: SendWatcher,
         received_token: i64,
         stopped_token: i64,
         packet_cb: PacketCallback,
+        status_cb: StatusCallback,
+        active_mode: Arc<AtomicBool>,
+        intentional_stop: Arc<AtomicBool>,
+        restarting: Arc<AtomicBool>,
         burst_running: Arc<AtomicBool>,
     }
 
@@ -70,6 +81,7 @@ mod platform {
         pub fn start(
             on_packet: PacketCallback,
             on_status: StatusCallback,
+            initial_active_mode: bool,
         ) -> Result<Self, AdapterStatus> {
             let watcher = BluetoothLEAdvertisementWatcher::new().map_err(|e| {
                 AdapterStatus::Error {
@@ -77,8 +89,19 @@ mod platform {
                 }
             })?;
 
-            // Passive mode keeps power consumption minimal while receiving Apple Continuity beacons.
-            let _ = watcher.SetScanningMode(BluetoothLEScanningMode::Passive);
+            // Use Active scanning while no Apple audio device is connected (e.g. case closed on
+            // desk waiting for lid open) so open-case beacons arrive in <200ms; switch to Passive
+            // once connected to preserve interference-free A2DP audio.
+            let mode = if initial_active_mode {
+                BluetoothLEScanningMode::Active
+            } else {
+                BluetoothLEScanningMode::Passive
+            };
+            let _ = watcher.SetScanningMode(mode);
+
+            let active_mode = Arc::new(AtomicBool::new(initial_active_mode));
+            let intentional_stop = Arc::new(AtomicBool::new(false));
+            let restarting = Arc::new(AtomicBool::new(false));
 
             let received_handler = make_received_handler(on_packet.clone());
             let received_token = watcher.Received(&received_handler).map_err(|e| {
@@ -87,24 +110,58 @@ mod platform {
                 }
             })?;
 
-            let status_cb = on_status.clone();
+            let status_cb_for_stop = on_status.clone();
+            let stop_flag = intentional_stop.clone();
+            let restart_flag = restarting.clone();
+            let watcher_for_retry = SendWatcher(watcher.clone());
             let stopped_handler = TypedEventHandler::<
                 BluetoothLEAdvertisementWatcher,
                 BluetoothLEAdvertisementWatcherStoppedEventArgs,
             >::new(
                 move |_sender, args: Ref<'_, BluetoothLEAdvertisementWatcherStoppedEventArgs>| {
-                    let status = match args.as_ref().and_then(|a| a.Error().ok()) {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+
+                    let err = args.as_ref().and_then(|a| a.Error().ok());
+                    let status = match err {
                         Some(BluetoothError::RadioNotAvailable)
                         | Some(BluetoothError::DisabledByUser)
                         | Some(BluetoothError::DisabledByPolicy) => AdapterStatus::BluetoothOff,
                         Some(BluetoothError::NotSupported) => AdapterStatus::Unavailable,
-                        Some(BluetoothError::Success) => return Ok(()),
-                        Some(err) => AdapterStatus::Error {
-                            message: format!("蓝牙监听中断 ({err:?})"),
+                        Some(BluetoothError::Success) => AdapterStatus::Error {
+                            message: "蓝牙监听已中断，正在自动恢复".into(),
+                        },
+                        Some(code) => AdapterStatus::Error {
+                            message: format!("蓝牙监听中断 ({code:?})"),
                         },
                         None => AdapterStatus::BluetoothOff,
                     };
-                    status_cb(status);
+                    status_cb_for_stop(status);
+
+                    // Auto-recover after OS sleep/wake or BT adapter resets (matching AirPodsDesktop).
+                    if restart_flag
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        let retry_watcher = watcher_for_retry.clone();
+                        let retry_stop = stop_flag.clone();
+                        let retry_flag = restart_flag.clone();
+                        let retry_status_cb = status_cb_for_stop.clone();
+                        std::thread::spawn(move || {
+                            while !retry_stop.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_secs(3));
+                                if retry_stop.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                if retry_watcher.0.Start().is_ok() {
+                                    retry_status_cb(AdapterStatus::Active);
+                                    break;
+                                }
+                            }
+                            retry_flag.store(false, Ordering::SeqCst);
+                        });
+                    }
                     Ok(())
                 },
             );
@@ -129,17 +186,42 @@ mod platform {
             on_status(AdapterStatus::Active);
 
             Ok(Self {
-                watcher,
+                watcher: SendWatcher(watcher),
                 received_token,
                 stopped_token,
                 packet_cb: on_packet,
+                status_cb: on_status,
+                active_mode,
+                intentional_stop,
+                restarting,
                 burst_running: Arc::new(AtomicBool::new(false)),
             })
         }
 
+        /// Dynamically switches between `Active` scanning (fast open-lid detection when no Apple
+        /// audio headset is connected) and `Passive` scanning (interference-free during audio).
+        pub fn set_active_mode(&self, active: bool) {
+            let prev = self.active_mode.swap(active, Ordering::SeqCst);
+            if prev == active {
+                return;
+            }
+            self.intentional_stop.store(true, Ordering::SeqCst);
+            let _ = self.watcher.0.Stop();
+            let mode = if active {
+                BluetoothLEScanningMode::Active
+            } else {
+                BluetoothLEScanningMode::Passive
+            };
+            let _ = self.watcher.0.SetScanningMode(mode);
+            self.intentional_stop.store(false, Ordering::SeqCst);
+            if self.watcher.0.Start().is_ok() {
+                (self.status_cb)(AdapterStatus::Active);
+            }
+        }
+
         /// Spawns a temporary high-duty `Active` BLE scan burst (e.g. 6s after pairing,
         /// connecting, or manual refresh) to receive AirPods battery broadcasts much faster
-        /// without keeping active scanning enabled permanently.
+        /// without keeping active scanning enabled permanently during audio playback.
         pub fn boost_active_scan(&self, duration: Duration) {
             if self
                 .burst_running
@@ -167,9 +249,11 @@ mod platform {
         }
 
         pub fn stop(&self) {
-            let _ = self.watcher.Stop();
-            let _ = self.watcher.RemoveReceived(self.received_token);
-            let _ = self.watcher.RemoveStopped(self.stopped_token);
+            self.intentional_stop.store(true, Ordering::SeqCst);
+            let _ = self.watcher.0.Stop();
+            let _ = self.watcher.0.RemoveReceived(self.received_token);
+            let _ = self.watcher.0.RemoveStopped(self.stopped_token);
+            let _ = self.restarting.load(Ordering::Relaxed);
         }
     }
 
@@ -201,10 +285,13 @@ mod platform {
         pub fn start(
             _on_packet: PacketCallback,
             on_status: StatusCallback,
+            _initial_active_mode: bool,
         ) -> Result<Self, AdapterStatus> {
             on_status(AdapterStatus::Unavailable);
             Err(AdapterStatus::Unavailable)
         }
+
+        pub fn set_active_mode(&self, _active: bool) {}
 
         pub fn boost_active_scan(&self, _duration: std::time::Duration) {}
 

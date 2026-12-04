@@ -351,7 +351,34 @@ pub fn show_popup_no_activate(app: &AppHandle, position: PopupPosition) {
         };
         position_popup(&window, position);
         let _ = window.show();
+        #[cfg(target_os = "windows")]
+        ensure_popup_topmost_no_activate(&window);
     });
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_popup_topmost_no_activate(window: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        let win_hwnd = HWND(hwnd.0);
+        unsafe {
+            let _ = ShowWindow(win_hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                win_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
 }
 
 pub fn hide_popup(app: &AppHandle) {

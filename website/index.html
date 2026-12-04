@@ -194,22 +194,30 @@
     }
     .release-sub a:hover { color: var(--ink); }
 
-    /* Interactive Liquid Glass Workbench */
+    /* Interactive Aurora Acrylic Glass Workbench (v0.1.1) */
     .studio-stage {
+      position: relative;
+      overflow: hidden;
       margin: 42px auto 0;
       max-width: 820px;
       padding: 36px 28px 30px;
       border-radius: 32px;
-      background: linear-gradient(155deg, rgba(255, 255, 255, 0.86) 0%, rgba(242, 248, 255, 0.72) 100%);
-      border: 1.2px solid rgba(255, 255, 255, 0.96);
-      box-shadow: 0 32px 70px rgba(15, 23, 42, 0.09), inset 0 1.5px 0 #FFFFFF;
-      backdrop-filter: blur(26px);
+      background:
+        radial-gradient(circle at 22% 24%, rgba(16, 185, 129, 0.42) 0%, transparent 48%),
+        radial-gradient(circle at 76% 24%, rgba(34, 211, 238, 0.56) 0%, transparent 48%),
+        radial-gradient(circle at 78% 82%, rgba(236, 72, 153, 0.52) 0%, transparent 50%),
+        radial-gradient(circle at 30% 80%, rgba(59, 130, 246, 0.52) 0%, transparent 52%),
+        linear-gradient(135deg, #060916 0%, #0a1430 50%, #130b2c 100%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 32px 72px rgba(15, 23, 42, 0.22);
     }
     .device-switcher {
       display: inline-flex;
       padding: 4px;
       border-radius: 999px;
-      background: rgba(15, 23, 42, 0.055);
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(18px);
       gap: 4px;
       flex-wrap: wrap;
       justify-content: center;
@@ -218,7 +226,7 @@
     .device-switcher button {
       border: 0;
       background: transparent;
-      color: var(--muted);
+      color: rgba(226, 232, 240, 0.78);
       font-size: var(--text-sm);
       font-weight: 600;
       padding: 7px 16px;
@@ -228,21 +236,71 @@
     .device-switcher button.active {
       background: #FFFFFF;
       color: var(--ink);
-      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.09);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.22);
     }
 
     .live-popup-card {
-      max-width: 430px;
+      max-width: 410px;
       margin: 0 auto;
-      padding: 22px 24px 24px;
-      border-radius: 26px;
-      background: rgba(255, 255, 255, 0.92);
-      border: 1px solid rgba(15, 23, 42, 0.07);
-      box-shadow: 0 24px 56px rgba(15, 23, 42, 0.11);
+      padding: 18px 20px 20px;
+      border-radius: 22px;
+      background: linear-gradient(155deg, rgba(18, 28, 46, 0.44) 0%, rgba(11, 17, 30, 0.56) 100%);
+      backdrop-filter: blur(34px) saturate(185%);
+      -webkit-backdrop-filter: blur(34px) saturate(185%);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 28px 60px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.28);
       text-align: left;
+      color: #FFFFFF;
       transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .live-popup-card.pop { transform: scale(1.02) translateY(-4px); }
+    .live-popup-card .cap {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: rgba(255, 255, 255, 0.16);
+    }
+    .live-popup-card .cap-l { color: rgba(255, 255, 255, 0.65); }
+    .live-popup-card .cap-v { color: #FFFFFF; }
+    .live-popup-card .popup-connect-btn.ghost {
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #FFFFFF;
+    }
+    .stage-hint { color: rgba(226, 232, 240, 0.72) !important; }
+    .demo-volume-bar {
+      margin-top: 14px;
+      padding: 10px 13px;
+      border-radius: 15px;
+      background: rgba(255, 255, 255, 0.085);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .demo-mute-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.12);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .demo-vol-range {
+      flex: 1;
+      accent-color: #0A84FF;
+      height: 6px;
+      cursor: pointer;
+    }
+    .demo-vol-pct {
+      min-width: 36px;
+      text-align: right;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: rgba(255, 255, 255, 0.84);
+    }
     .popup-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .popup-name { display: inline-flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 700; }
     .dot-green { width: 8px; height: 8px; border-radius: 999px; background: #30D158; box-shadow: 0 0 8px rgba(48, 209, 88, 0.6); }
@@ -454,9 +512,16 @@
             </div>
             <div class="art-box" id="demo-art"></div>
             <div class="caps-grid nums" id="demo-caps"></div>
+            <div class="demo-volume-bar">
+              <button type="button" class="demo-mute-btn" id="demo-mute-btn" onclick="toggleDemoMute()" aria-label="Mute">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path id="demo-vol-wave" d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+              </button>
+              <input type="range" class="demo-vol-range" id="demo-vol-range" min="0" max="100" value="48" oninput="updateDemoVol(this.value)" aria-label="Volume" />
+              <span class="demo-vol-pct nums" id="demo-vol-pct">48%</span>
+            </div>
           </div>
 
-          <p class="stage-hint" data-i18n="stage_hint">点击上方机型切换不同 3D 耳机卡片，或点击「连接」模拟一键蓝牙切换。</p>
+          <p class="stage-hint" data-i18n="stage_hint">点击上方机型切换不同 3D 耳机卡片，拖动底部音量滑块体验 0.1.1 原生磨砂玻璃面板。</p>
         </div>
       </div>
     </section>
@@ -671,13 +736,15 @@ pnpm tauri build --no-bundle</pre>
       return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="6.25" stroke="currentColor" stroke-width="1.75"/><path d="M15 5L5 15" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>`;
     }
 
-    function renderRing(pct, badge, charging = false, cached = false) {
+    function renderRing(pct, badge, charging = false, cached = false, dark = false) {
       const r = 13, c = 2 * Math.PI * r, off = c * (1 - pct / 100);
       const stroke = pct <= 20 && !charging ? "#EF4444" : "#30D158";
+      const textFill = dark ? "#FFFFFF" : "#1E293B";
+      const trackStroke = dark ? "rgba(255,255,255,0.22)" : "rgba(148,163,184,0.24)";
       const center = charging
         ? `<path d="M18.2 10.5 L13.4 17.2 H16.8 L15.8 22.5 L20.6 15.8 H17.2 Z" fill="#22C55E"/>`
-        : `<text x="17" y="21" text-anchor="middle" font-size="11" font-weight="700" fill="#1E293B" font-family="-apple-system,Segoe UI,sans-serif">${badge}</text>`;
-      return `<svg width="34" height="34" viewBox="0 0 34 34" style="flex-shrink:0" aria-hidden="true"><circle cx="17" cy="17" r="${r}" fill="none" stroke="rgba(148,163,184,0.24)" stroke-width="3"/><circle cx="17" cy="17" r="${r}" fill="none" stroke="${stroke}" stroke-opacity="${cached ? 0.58 : 1}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 17 17)"/>${center}</svg>`;
+        : `<text x="17" y="21" text-anchor="middle" font-size="11" font-weight="700" fill="${textFill}" font-family="-apple-system,Segoe UI,sans-serif">${badge}</text>`;
+      return `<svg width="34" height="34" viewBox="0 0 34 34" style="flex-shrink:0" aria-hidden="true"><circle cx="17" cy="17" r="${r}" fill="none" stroke="${trackStroke}" stroke-width="3"/><circle cx="17" cy="17" r="${r}" fill="none" stroke="${stroke}" stroke-opacity="${cached ? 0.58 : 1}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 17 17)"/>${center}</svg>`;
     }
 
     function renderHeadphoneArt(type, h = 92) {
@@ -707,11 +774,11 @@ pnpm tauri build --no-bundle</pre>
     const COPY = {
       zh: {
         nav_features: "功能特性", nav_compat: "耳机兼容", nav_oss: "开源构建", nav_download: "下载",
-        h1_a: "开盖即弹，", h1_b: "如原厂般优雅。",
-        hero_sub: "面向 Windows 10 / 11 的免驱动液态玻璃蓝牙耳机伴侣。支持 AirPods、Beats 与全部主流蓝牙耳机，约 25 MB 静默常驻。",
+        h1_a: "原生磨砂玻璃，", h1_b: "电量与音量触手可及。",
+        hero_sub: "面向 Windows 10 / 11 的免驱动磨砂玻璃蓝牙耳机伴侣。全新原生 Acrylic 透明视窗与实时音量滑块，开盖即弹、约 25 MB 静默常驻。",
         cta_download: "下载 Windows 便携版", cta_github: "在 GitHub 查看源码 · MIT 开源",
         alt_prefix: "也需要安装程序？下载", alt_setup: "Windows 安装版 (NSIS)", alt_notes: "查看最新 Release 更新日志",
-        stage_hint: "点击上方机型切换不同 3D 耳机卡片，或点击「连接」模拟一键蓝牙切换。",
+        stage_hint: "点击上方机型切换不同 3D 耳机卡片，拖动底部音量滑块体验 0.1.1 原生磨砂玻璃面板。",
         feat_h2: "为日常佩戴打磨的每一处细节",
         feat_sub: "不止于弹窗动画，更针对 Windows 真实办公环境解决了串扰、盒电量丢失与蓝牙配对繁琐等痛点。",
         t1_h: "托盘直管，一键配对与切换",
@@ -734,11 +801,11 @@ pnpm tauri build --no-bundle</pre>
       },
       en: {
         nav_features: "Features", nav_compat: "Compatibility", nav_oss: "Open Source", nav_download: "Download",
-        h1_a: "Open the case. ", h1_b: "See it in glass.",
-        hero_sub: "A driverless Liquid Glass companion for AirPods, Beats, and all Bluetooth headphones on Windows 10/11. ~25 MB silent footprint.",
+        h1_a: "True frosted glass. ", h1_b: "Battery & volume, live.",
+        hero_sub: "A driverless native Windows 11 Acrylic glass companion for AirPods, Beats, and all Bluetooth headphones — with live volume control and ~25 MB footprint.",
         cta_download: "Download Portable (.exe)", cta_github: "View source on GitHub · MIT",
         alt_prefix: "Prefer an installer? Get", alt_setup: "Windows Installer (NSIS)", alt_notes: "Latest Release Notes",
-        stage_hint: "Switch models above to inspect studio 3D cards, or click Connect to test live toggling.",
+        stage_hint: "Switch models above or drag the live volume slider to experience the v0.1.1 Acrylic frosted glass panel.",
         feat_h2: "Thoughtful craft for daily listening",
         feat_sub: "Built for real Windows desks: zero neighbor interference, persistent case memory, and effortless tray control.",
         t1_h: "One-click tray device manager",
@@ -783,15 +850,30 @@ pnpm tauri build --no-bundle</pre>
       const caps = document.getElementById("demo-caps");
       if (d.single) {
         caps.className = "caps-grid single nums";
-        caps.innerHTML = `<div class="cap">${renderRing(d.l, "🎧", d.lc)}<div><span class="cap-l">${t.battery}</span><span class="cap-v">${d.l}%</span></div></div>`;
+        caps.innerHTML = `<div class="cap">${renderRing(d.l, "🎧", d.lc, false, true)}<div><span class="cap-l">${t.battery}</span><span class="cap-v">${d.l}%</span></div></div>`;
       } else {
         caps.className = "caps-grid nums";
         caps.innerHTML = `
-          <div class="cap">${renderRing(d.l, "L", d.lc)}<div><span class="cap-l">${t.left}</span><span class="cap-v">${d.l}%</span></div></div>
-          <div class="cap">${renderRing(d.r, "R", false)}<div><span class="cap-l">${t.right}</span><span class="cap-v">${d.r}%</span></div></div>
-          <div class="cap">${renderRing(d.c, t.caseBadge, false)}<div><span class="cap-l">${t.case}</span><span class="cap-v">${d.c}%</span></div></div>`;
+          <div class="cap">${renderRing(d.l, "L", d.lc, false, true)}<div><span class="cap-l">${t.left}</span><span class="cap-v">${d.l}%</span></div></div>
+          <div class="cap">${renderRing(d.r, "R", false, false, true)}<div><span class="cap-l">${t.right}</span><span class="cap-v">${d.r}%</span></div></div>
+          <div class="cap">${renderRing(d.c, t.caseBadge, false, false, true)}<div><span class="cap-l">${t.case}</span><span class="cap-v">${d.c}%</span></div></div>`;
       }
-      document.getElementById("case-mem-ring").innerHTML = renderRing(64, t.caseBadge, false, true);
+      document.getElementById("case-mem-ring").innerHTML = renderRing(64, t.caseBadge, false, true, false);
+    }
+
+    let demoVol = 48;
+    let demoMuted = false;
+    function updateDemoVol(val) {
+      demoVol = Number(val);
+      if (demoVol > 0) demoMuted = false;
+      document.getElementById("demo-vol-pct").textContent = `${demoMuted ? 0 : demoVol}%`;
+      document.getElementById("demo-vol-wave").style.opacity = demoMuted || demoVol === 0 ? "0.2" : "1";
+    }
+    function toggleDemoMute() {
+      demoMuted = !demoMuted;
+      document.getElementById("demo-vol-range").value = demoMuted ? 0 : demoVol;
+      document.getElementById("demo-vol-pct").textContent = `${demoMuted ? 0 : demoVol}%`;
+      document.getElementById("demo-vol-wave").style.opacity = demoMuted || demoVol === 0 ? "0.2" : "1";
     }
 
     function selectDemo(key, btnEl) {

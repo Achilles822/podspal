@@ -49,6 +49,12 @@ fn lookup_model(model_id: u16) -> ModelDescriptor {
             is_single_unit: false,
             default_accent: "#5E9EFF",
         },
+        0x3020 | 0x3620 => ModelDescriptor {
+            name: "AirPods 5",
+            category: HeadphoneCategory::AirPods,
+            is_single_unit: false,
+            default_accent: "#64D2FF",
+        },
         0x0E20 => ModelDescriptor {
             name: "AirPods Pro",
             category: HeadphoneCategory::AirPodsPro,
@@ -79,7 +85,7 @@ fn lookup_model(model_id: u16) -> ModelDescriptor {
             is_single_unit: true,
             default_accent: "#7AA7FF",
         },
-        0x1F20 => ModelDescriptor {
+        0x1F20 | 0x2D20 => ModelDescriptor {
             name: "AirPods Max (USB-C)",
             category: HeadphoneCategory::AirPodsMax,
             is_single_unit: true,

@@ -23,7 +23,7 @@
 
 <br />
 
-PodsPal brings the effortless iOS/macOS open-case experience to Windows 10/11 — **zero kernel drivers**, **~25 MB memory footprint**, and a translucent **Liquid Glass** interface that floats when you open your charging case or connect any Bluetooth headset.
+PodsPal brings the effortless iOS/macOS open-case experience to Windows 10/11 — **zero kernel drivers**, **~25 MB memory footprint**, native **Windows 11 Acrylic frosted glass**, and a built-in **real-time system volume slider** that floats when you open your charging case or connect any Bluetooth headset.
 
 ---
 
@@ -33,7 +33,9 @@ PodsPal brings the effortless iOS/macOS open-case experience to Windows 10/11 �
   <img src="./assets/readme/bento-en.png" alt="PodsPal Core Capabilities Bento Overview" width="100%" />
 </p>
 
-- **Instant Open-Case Popups** — Detects Apple Proximity Pairing BLE frames natively via WinRT and slides in a translucent Liquid Glass battery card (Left, Right, Charging Case, charging indicators, and one-click Connect/Disconnect).
+- **Native Windows 11 Acrylic Frosted Glass** — Live Windows DWM backdrop blur and native rounded corners let your desktop wallpaper glow cleanly through dark and light themes without clouding.
+- **Built-In Live Volume Slider & Mute** — Connects directly to the Windows Core Audio endpoint so you can adjust system volume or mute right inside the tray panel.
+- **Reliable Instant Open-Case Popups** — Adaptive Active/Passive WinRT BLE scanning (high-responsiveness Active scan while idle, interference-free Passive scan while streaming audio) paired with an RPA-proof model-level LidTracker and topmost no-focus popups.
 - **Anti-Crosstalk BLE Lock** — Designed for offices and cafes: locks onto your headphone's BLE transmitter address with proximity-weighted cold-start election and a 10-minute battery continuity guard so nearby same-model AirPods never hijack your screen.
 - **24-Hour Charging Case Memory** — AirPods stop broadcasting case battery once both earbuds are removed and the lid is closed. PodsPal remembers the last valid lid-open case percentage (with 24h TTL and clock-skew protection) and refreshes it the instant you reopen the case.
 - **Universal Bluetooth Audio Support** — Works with AirPods, Beats, Sony, Bose, Sennheiser, and any standard Bluetooth headphone using Windows native battery telemetry (`DEVPKEY_Bluetooth_Battery`) and 7 studio-crafted 3D headphone silhouettes.

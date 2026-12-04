@@ -281,7 +281,7 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
         .unwrap_or_default();
 
     let now = now_ms();
-    let (pruned, hydrated, cache_to_save, generic_outcome) = state
+    let (pruned, hydrated, cache_to_save, apple_delta, generic_outcome) = state
         .tracker
         .lock()
         .map(|mut t| {
@@ -295,10 +295,31 @@ fn refresh_paired_devices(app: &AppHandle, force_emit: bool) -> Vec<PairedAppleD
             } else {
                 None
             };
+            let apple_delta = t.sync_apple_connections(&latest);
             let outcome = t.sync_connected_generic(&latest, now, &settings);
-            (pruned, hydrated, cache_to_save, outcome)
+            (pruned, hydrated, cache_to_save, apple_delta, outcome)
         })
-        .unwrap_or((false, None, None, GenericSyncOutcome::NoChange));
+        .unwrap_or((
+            false,
+            None,
+            None,
+            crate::state::tracker::AppleConnectionDelta {
+                newly_connected_models: Vec::new(),
+                any_apple_connected: false,
+            },
+            GenericSyncOutcome::NoChange,
+        ));
+
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(watcher) = guard.as_ref() {
+            // Active scanning when idle (case closed) gives <200ms open-lid response;
+            // Passive scanning while connected preserves interference-free Bluetooth audio.
+            watcher.set_active_mode(!apple_delta.any_apple_connected);
+        }
+    }
+    if !apple_delta.newly_connected_models.is_empty() {
+        trigger_active_battery_sync(app, 6);
+    }
 
     if let Some(cache) = cache_to_save {
         let _ = save_case_cache(&state.case_cache_path, &cache);
@@ -363,7 +384,13 @@ fn start_or_restart_ble(app: &AppHandle) -> AdapterStatus {
         let _ = app_for_status.emit(EVENT_ADAPTER_STATUS, &status);
     });
 
-    match BleWatcherHandle::start(on_packet, on_status.clone()) {
+    let any_apple_connected = state
+        .paired_devices
+        .lock()
+        .map(|list| list.iter().any(|d| d.is_apple && d.connected))
+        .unwrap_or(false);
+
+    match BleWatcherHandle::start(on_packet, on_status.clone(), !any_apple_connected) {
         Ok(handle) => {
             if let Ok(mut guard) = state.watcher.lock() {
                 *guard = Some(handle);
@@ -981,10 +1008,11 @@ pub fn run() {
                 }
             }
 
-            // Background task: expire stale device snapshots & sync paired/connection status.
+            // Background task: expire stale device snapshots & sync paired/connection status
+            // every 2s so closing the lid (Classic BT drop) resets LidTracker promptly.
             let bg_app = handle.clone();
             tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_secs(5));
+                let mut interval = tokio::time::interval(Duration::from_secs(2));
                 loop {
                     interval.tick().await;
                     let state = bg_app.state::<AppState>();
