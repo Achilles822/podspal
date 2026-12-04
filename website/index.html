@@ -269,37 +269,77 @@
     .demo-volume-bar {
       margin-top: 14px;
       padding: 10px 13px;
-      border-radius: 15px;
-      background: rgba(255, 255, 255, 0.085);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 2px 6px rgba(0, 0, 0, 0.2);
       display: flex;
       align-items: center;
-      gap: 11px;
+      gap: 10px;
     }
     .demo-mute-btn {
       width: 28px;
       height: 28px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(255, 255, 255, 0.12);
-      color: #FFFFFF;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(255, 255, 255, 0.9);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-    }
-    .demo-vol-range {
-      flex: 1;
-      accent-color: #0A84FF;
-      height: 6px;
       cursor: pointer;
     }
+    .demo-vol-range {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: linear-gradient(
+        to right,
+        #0A84FF 0%,
+        #0A84FF var(--vol-pct, 48%),
+        rgba(255, 255, 255, 0.22) var(--vol-pct, 48%),
+        rgba(255, 255, 255, 0.22) 100%
+      );
+      outline: none;
+      cursor: pointer;
+    }
+    .demo-vol-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 32px;
+      height: 20px;
+      border-radius: 999px;
+      background: #FFFFFF;
+      box-shadow:
+        0 3px 10px rgba(0, 0, 0, 0.36),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      cursor: grab;
+      transition: transform 120ms ease;
+    }
+    .demo-vol-range:active::-webkit-slider-thumb {
+      transform: scale(1.06);
+      cursor: grabbing;
+    }
+    .demo-vol-range::-moz-range-thumb {
+      width: 32px;
+      height: 20px;
+      border-radius: 999px;
+      border: 0;
+      background: #FFFFFF;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.36);
+      cursor: grab;
+    }
     .demo-vol-pct {
-      min-width: 36px;
+      min-width: 34px;
       text-align: right;
-      font-size: 12.5px;
-      font-weight: 650;
-      color: rgba(255, 255, 255, 0.84);
+      font-size: 12px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.65);
     }
     .popup-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .popup-name { display: inline-flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 700; }
@@ -863,17 +903,22 @@ pnpm tauri build --no-bundle</pre>
 
     let demoVol = 48;
     let demoMuted = false;
+    function syncDemoVolUi() {
+      const effective = demoMuted ? 0 : demoVol;
+      const rangeEl = document.getElementById("demo-vol-range");
+      rangeEl.value = effective;
+      rangeEl.style.setProperty("--vol-pct", `${effective}%`);
+      document.getElementById("demo-vol-pct").textContent = `${effective}%`;
+      document.getElementById("demo-vol-wave").style.opacity = effective === 0 ? "0.2" : "1";
+    }
     function updateDemoVol(val) {
       demoVol = Number(val);
       if (demoVol > 0) demoMuted = false;
-      document.getElementById("demo-vol-pct").textContent = `${demoMuted ? 0 : demoVol}%`;
-      document.getElementById("demo-vol-wave").style.opacity = demoMuted || demoVol === 0 ? "0.2" : "1";
+      syncDemoVolUi();
     }
     function toggleDemoMute() {
       demoMuted = !demoMuted;
-      document.getElementById("demo-vol-range").value = demoMuted ? 0 : demoVol;
-      document.getElementById("demo-vol-pct").textContent = `${demoMuted ? 0 : demoVol}%`;
-      document.getElementById("demo-vol-wave").style.opacity = demoMuted || demoVol === 0 ? "0.2" : "1";
+      syncDemoVolUi();
     }
 
     function selectDemo(key, btnEl) {
@@ -939,6 +984,7 @@ pnpm tauri build --no-bundle</pre>
     }
 
     renderStatic();
+    syncDemoVolUi();
     setLang(lang);
     hydrateLatestRelease();
   </script>
