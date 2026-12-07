@@ -40,6 +40,10 @@ body,
   flex-direction: column;
 }
 
+.panel-viewport:focus {
+  outline: none;
+}
+
 /* Outer Liquid Glass shell layered directly over live Windows 11 Acrylic desktop blur */
 .window-shell {
   position: relative;
@@ -60,6 +64,10 @@ body,
 
 .panel-shell {
   height: 100%;
+}
+
+.panel-shell.is-closing {
+  pointer-events: none;
 }
 
 [data-theme="dark"] .window-shell {

@@ -7,7 +7,7 @@ pub mod state;
 pub mod window;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,9 +25,9 @@ use crate::models::{
 use crate::settings::{load_case_cache, load_settings, save_case_cache, save_settings};
 use crate::state::tracker::{DeviceTracker, GenericSyncOutcome};
 use crate::window::manager::{
-    configure_glass_window, hide_panel, hide_popup, position_panel, position_popup,
-    resize_panel_anchored, show_panel, show_popup_no_activate, sync_windows_theme, toggle_panel,
-    PANEL_LABEL, POPUP_LABEL,
+    configure_glass_window, focus_panel_only, hide_panel, hide_popup, is_panel_shown,
+    position_panel, position_popup, prewarm_hidden_panel, resize_panel_anchored, show_panel,
+    show_popup_no_activate, sync_windows_theme, PANEL_LABEL, POPUP_LABEL,
 };
 
 const TRAY_ID: &str = "main-tray";
@@ -36,6 +36,13 @@ const EVENT_POPUP_TRIGGER: &str = "pods://popup-trigger";
 const EVENT_ADAPTER_STATUS: &str = "pods://adapter-status";
 const EVENT_PAIRED_UPDATED: &str = "pods://paired-updated";
 const EVENT_SETTINGS_UPDATED: &str = "pods://settings-updated";
+const EVENT_PANEL_TRANSITION: &str = "pods://panel-transition";
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PanelTransitionPayload {
+    phase: &'static str,
+    seq: u64,
+}
 
 struct TrayMenuHandles {
     open_item: MenuItem<tauri::Wry>,
@@ -54,6 +61,8 @@ pub struct AppState {
     tray_menu: Mutex<Option<TrayMenuHandles>>,
     pub last_panel_blur_ms: AtomicU64,
     pub suppress_panel_blur_until_ms: AtomicU64,
+    pub panel_transition_seq: AtomicU64,
+    pub panel_closing: AtomicBool,
 }
 
 fn suppress_panel_blur(app: &AppHandle, duration_ms: u64) {
@@ -64,15 +73,80 @@ fn suppress_panel_blur(app: &AppHandle, duration_ms: u64) {
         .store(until, Ordering::SeqCst);
 }
 
-fn refocus_panel_if_visible(app: &AppHandle) {
-    let app_handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(panel) = app_handle.get_webview_window(PANEL_LABEL) {
-            if panel.is_visible().unwrap_or(false) {
-                let _ = panel.set_focus();
+fn open_panel_animated(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let seq = state.panel_transition_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    state.panel_closing.store(false, Ordering::SeqCst);
+    suppress_panel_blur(app, 340);
+
+    let _ = app.emit(
+        EVENT_PANEL_TRANSITION,
+        PanelTransitionPayload {
+            phase: "opening",
+            seq,
+        },
+    );
+    show_panel(app);
+    wake_ble_for_panel_open(app);
+
+    // Re-assert foreground WebView2 focus once Windows taskbar finishes processing tray MouseUp.
+    let app_delayed = app.clone();
+    std::thread::spawn(move || {
+        for delay_ms in [45u64, 130u64] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let st = app_delayed.state::<AppState>();
+            if st.panel_transition_seq.load(Ordering::SeqCst) != seq
+                || st.panel_closing.load(Ordering::SeqCst)
+            {
+                return;
             }
+            focus_panel_only(&app_delayed);
         }
     });
+}
+
+fn request_hide_panel(app: &AppHandle) {
+    if !is_panel_shown() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if state.panel_closing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let seq = state.panel_transition_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    sync_panel_ble_mode(app, false);
+    let _ = app.emit(
+        EVENT_PANEL_TRANSITION,
+        PanelTransitionPayload {
+            phase: "closing",
+            seq,
+        },
+    );
+    hide_panel(app);
+
+    let app_done = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        let st = app_done.state::<AppState>();
+        if st.panel_transition_seq.load(Ordering::SeqCst) == seq {
+            st.panel_closing.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+fn toggle_panel_animated(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let is_closing = state.panel_closing.load(Ordering::SeqCst);
+
+    if !is_panel_shown() || is_closing {
+        open_panel_animated(app);
+    } else {
+        request_hide_panel(app);
+    }
+}
+
+fn refocus_panel_if_visible(app: &AppHandle) {
+    focus_panel_only(app);
 }
 
 fn write_startup_log(path: &std::path::Path, msg: &str) {
@@ -527,8 +601,7 @@ fn setup_tray(
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_panel" => {
-                show_panel(app);
-                wake_ble_for_panel_open(app);
+                open_panel_animated(app);
             }
             "toggle_autostart" => {
                 let state = app.state::<AppState>();
@@ -558,19 +631,10 @@ fn setup_tray(
                 let app = tray.app_handle();
                 let state = app.state::<AppState>();
                 let last_blur = state.last_panel_blur_ms.load(Ordering::SeqCst);
-                if now_ms().saturating_sub(last_blur) < 220 {
+                if now_ms().saturating_sub(last_blur) < 320 {
                     return;
                 }
-                toggle_panel(app);
-                let visible = app
-                    .get_webview_window(PANEL_LABEL)
-                    .and_then(|w| w.is_visible().ok())
-                    .unwrap_or(false);
-                if visible {
-                    wake_ble_for_panel_open(app);
-                } else {
-                    sync_panel_ble_mode(app, false);
-                }
+                toggle_panel_animated(app);
             }
         });
 
@@ -656,8 +720,7 @@ fn dismiss_popup(app: AppHandle) {
 
 #[tauri::command]
 fn hide_panel_window(app: AppHandle) {
-    hide_panel(&app);
-    sync_panel_ble_mode(&app, false);
+    request_hide_panel(&app);
 }
 
 #[tauri::command]
@@ -989,8 +1052,7 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_panel(app);
-            wake_ble_for_panel_open(app);
+            open_panel_animated(app);
         }))
         .setup(|app| {
             let config_dir = app
@@ -1025,6 +1087,8 @@ pub fn run() {
                 tray_menu: Mutex::new(None),
                 last_panel_blur_ms: AtomicU64::new(0),
                 suppress_panel_blur_until_ms: AtomicU64::new(0),
+                panel_transition_seq: AtomicU64::new(0),
+                panel_closing: AtomicBool::new(false),
             });
 
             let handle = app.handle();
@@ -1072,9 +1136,13 @@ pub fn run() {
             if let Some(panel) = app.get_webview_window(PANEL_LABEL) {
                 configure_glass_window(&panel, false);
                 position_panel(&panel);
+                prewarm_hidden_panel(&panel);
                 let panel_app = handle.clone();
                 panel.on_window_event(move |event| {
                     if let WindowEvent::Focused(false) = event {
+                        if !is_panel_shown() {
+                            return;
+                        }
                         let state = panel_app.state::<AppState>();
                         let now = now_ms();
                         let suppress_until =
@@ -1083,8 +1151,7 @@ pub fn run() {
                             return;
                         }
                         state.last_panel_blur_ms.store(now, Ordering::SeqCst);
-                        hide_panel(&panel_app);
-                        sync_panel_ble_mode(&panel_app, false);
+                        request_hide_panel(&panel_app);
                     }
                 });
             }

@@ -61,10 +61,16 @@ import {
 
 type PanelRoute = "home" | "devices" | "settings";
 
+interface PanelTransitionEvent {
+  phase: "opening" | "closing";
+  seq: number;
+}
+
 // Vertical padding (14 top + 16 bottom) + gap (10) + 4px safety slack inside .panel-inner
 const PANEL_VERTICAL_PADDING_AND_GAP = 44;
 const MIN_SHELL_HEIGHT = 180;
 const MAX_SHELL_HEIGHT = 580;
+const VOLUME_STEP = 2;
 const GITHUB_REPO_URL = "https://github.com/Achilles822/podspal";
 const GITHUB_REPO_DISPLAY = "github.com/Achilles822/podspal";
 
@@ -91,10 +97,19 @@ export function PanelView() {
   const [volume, setVolume] = useState<AudioVolumeState>(DEFAULT_VOLUME);
   const [appVersion, setAppVersion] = useState(pkg.version);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [panelClosing, setPanelClosing] = useState(false);
 
   const volumeInteractingUntilRef = useRef(0);
   const pendingVolumeRef = useRef<number | null>(null);
   const volumeSyncInFlightRef = useRef(false);
+  const volumeRef = useRef(volume);
+  const routeRef = useRef(route);
+  const panelClosingRef = useRef(panelClosing);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  volumeRef.current = volume;
+  routeRef.current = route;
+  panelClosingRef.current = panelClosing;
 
   // Device management states
   const [busyAction, setBusyAction] = useState<{
@@ -249,7 +264,34 @@ export function PanelView() {
       setSettings({ ...DEFAULT_SETTINGS, ...next });
     }).then((fn) => unlisteners.push(fn));
 
+    const focusPanelDom = () => {
+      window.focus();
+      viewportRef.current?.focus({ preventScroll: true });
+    };
+
+    subscribeEvent<PanelTransitionEvent>(EVENTS.PANEL_TRANSITION, (ev) => {
+      if (!mounted) return;
+      if (ev.phase === "opening") {
+        setPanelClosing(false);
+        focusPanelDom();
+        window.requestAnimationFrame(() => focusPanelDom());
+        void refreshVolume(true);
+        void Promise.all([getSnapshot(), getAdapterStatus()])
+          .then(([latestSnap, latestStatus]) => {
+            if (!mounted) return;
+            setSnapshot(latestSnap);
+            setAdapterStatus(latestStatus);
+            setNowMs(Date.now());
+          })
+          .catch(() => {});
+        syncShellHeight(true);
+      } else if (ev.phase === "closing") {
+        setPanelClosing(true);
+      }
+    }).then((fn) => unlisteners.push(fn));
+
     const handleWindowFocus = () => {
+      focusPanelDom();
       void refreshVolume(true);
       void Promise.all([getSnapshot(), getAdapterStatus()])
         .then(([latestSnap, latestStatus]) => {
@@ -281,12 +323,12 @@ export function PanelView() {
   }, [refreshVolume, syncShellHeight]);
 
   useEffect(() => {
-    if (route !== "home") return;
+    if (route !== "home" || panelClosing) return;
     const poll = window.setInterval(() => {
       void refreshVolume();
     }, 2000);
     return () => window.clearInterval(poll);
-  }, [route, refreshVolume]);
+  }, [route, panelClosing, refreshVolume]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -315,7 +357,7 @@ export function PanelView() {
     }
   }
 
-  function handleVolumeChange(nextVal: number) {
+  const handleVolumeChange = useCallback((nextVal: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
     volumeInteractingUntilRef.current = Date.now() + 800;
     setVolume((prev) => ({
@@ -325,7 +367,65 @@ export function PanelView() {
     }));
     pendingVolumeRef.current = clamped;
     void flushVolumeQueue();
-  }
+  }, []);
+
+  useEffect(() => {
+    const stepVolume = (delta: number) => {
+      const current = volumeRef.current;
+      if (!current.available) return;
+      const base = current.muted ? 0 : current.level;
+      handleVolumeChange(base + delta);
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (
+        routeRef.current !== "home" ||
+        document.hidden ||
+        panelClosingRef.current
+      ) {
+        return;
+      }
+      if (e.deltaY === 0 || e.ctrlKey || e.metaKey) return;
+      if (!volumeRef.current.available) return;
+      e.preventDefault();
+      stepVolume(e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.hidden || panelClosingRef.current) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void hidePanelWindow();
+        return;
+      }
+      if (routeRef.current !== "home") return;
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        // Allow native range input typing/editing except when it's our volume slider itself
+        if (target.getAttribute("role") !== "slider") {
+          return;
+        }
+      }
+      if (!volumeRef.current.available) return;
+      e.preventDefault();
+      stepVolume(e.key === "ArrowUp" ? VOLUME_STEP : -VOLUME_STEP);
+    };
+
+    window.addEventListener("wheel", handleWheel, { passive: false });
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [handleVolumeChange]);
 
   async function handleToggleMute() {
     if (!volume.available) return;
@@ -521,8 +621,11 @@ export function PanelView() {
   ];
 
   return (
-    <div className="panel-viewport">
-      <div className="window-shell panel-shell">
+    <div ref={viewportRef} tabIndex={-1} className="panel-viewport">
+      <div
+        ref={shellRef}
+        className={`window-shell panel-shell ${panelClosing ? "is-closing" : ""}`}
+      >
         <div
           className="ambient-orb"
           style={{

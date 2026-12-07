@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PanelView } from "./PanelView";
@@ -6,6 +6,8 @@ import { PanelView } from "./PanelView";
 const mockGetSnapshot = vi.fn().mockResolvedValue(null);
 const mockGetAdapterStatus = vi.fn().mockResolvedValue({ status: "active" });
 const mockGetPaired = vi.fn();
+const mockHidePanelWindow = vi.fn().mockResolvedValue(undefined);
+const subscribedHandlers = new Map<string, (payload: unknown) => void>();
 const mockUpdateSettings = vi.fn(async (s) => s);
 const mockGetVolume = vi.fn(async () => ({
   level: 64,
@@ -67,6 +69,7 @@ vi.mock("../lib/tauri", () => ({
     ADAPTER_STATUS: "pods://adapter-status",
     PAIRED_UPDATED: "pods://paired-updated",
     SETTINGS_UPDATED: "pods://settings-updated",
+    PANEL_TRANSITION: "pods://panel-transition",
   },
   getSnapshot: () => mockGetSnapshot(),
   getPairedDevices: () => mockGetPaired(),
@@ -88,23 +91,30 @@ vi.mock("../lib/tauri", () => ({
   pairBluetoothDevice: () => mockPair(),
   refreshBatteryNow: vi.fn().mockResolvedValue([]),
   openBluetoothSettings: vi.fn().mockResolvedValue(undefined),
-  getAppVersion: vi.fn().mockResolvedValue("0.1.3"),
+  getAppVersion: vi.fn().mockResolvedValue("0.1.4"),
   openExternalUrl: vi.fn().mockResolvedValue(undefined),
   getSystemVolume: () => mockGetVolume(),
   setSystemVolume: (level: number) => mockSetVolume(level),
   setSystemMute: (muted: boolean) => mockSetMute(muted),
-  hidePanelWindow: vi.fn().mockResolvedValue(undefined),
+  hidePanelWindow: () => mockHidePanelWindow(),
   resizePanelHeight: vi.fn().mockResolvedValue(undefined),
   syncWindowTheme: vi.fn().mockResolvedValue(undefined),
   restartBleWatcher: vi.fn().mockResolvedValue({ status: "active" }),
-  subscribeEvent: vi.fn().mockResolvedValue(() => {}),
+  subscribeEvent: vi.fn(async (event: string, cb: (payload: unknown) => void) => {
+    subscribedHandlers.set(event, cb);
+    return () => {
+      subscribedHandlers.delete(event);
+    };
+  }),
 }));
 
 describe("PanelView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    subscribedHandlers.clear();
     mockGetSnapshot.mockResolvedValue(null);
     mockGetAdapterStatus.mockResolvedValue({ status: "active" });
+    vi.spyOn(window, "focus").mockImplementation(() => {});
   });
 
   it("shows empty first-run screen with Go-to-Pair CTA when no headphones are paired", async () => {
@@ -175,7 +185,7 @@ describe("PanelView", () => {
       document.querySelectorAll(".settings-card .setting-label")
     ).map((el) => el.textContent);
     expect(settingLabels[settingLabels.length - 1]).toBe("语言 / Language");
-    expect(screen.getByText("PodsPal · 版本 v0.1.3")).toBeInTheDocument();
+    expect(screen.getByText("PodsPal · 版本 v0.1.4")).toBeInTheDocument();
     expect(screen.getByText("github.com/Achilles822/podspal")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "在浏览器打开 GitHub 项目主页" })).toBeInTheDocument();
 
@@ -211,6 +221,50 @@ describe("PanelView", () => {
       expect(mockSetMute).toHaveBeenCalledWith(true);
       expect(screen.getByText("0%")).toBeInTheDocument();
     });
+  });
+
+  it("adjusts volume via mouse wheel and ArrowUp/ArrowDown keys while on home", async () => {
+    mockGetPaired.mockResolvedValue([]);
+    render(<PanelView />);
+
+    await waitFor(() => {
+      expect(screen.getByText("64%")).toBeInTheDocument();
+    });
+
+    // Wheel up (+2%) -> 66%
+    fireEvent.wheel(window, { deltaY: -120 });
+    await waitFor(() => {
+      expect(mockSetVolume).toHaveBeenCalledWith(66);
+      expect(screen.getByText("66%")).toBeInTheDocument();
+    });
+
+    // Wheel down (-2%) -> 64%
+    fireEvent.wheel(window, { deltaY: 120 });
+    await waitFor(() => {
+      expect(mockSetVolume).toHaveBeenCalledWith(64);
+      expect(screen.getByText("64%")).toBeInTheDocument();
+    });
+
+    // ArrowUp (+2%) -> 66%, ArrowDown (-2%) -> 64%
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    await waitFor(() => {
+      expect(mockSetVolume).toHaveBeenCalledWith(66);
+      expect(screen.getByText("66%")).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(mockSetVolume).toHaveBeenCalledWith(64);
+      expect(screen.getByText("64%")).toBeInTheDocument();
+    });
+
+    // Navigating to Settings disables wheel/arrow volume hijack so scrolling works normally
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    await screen.findByText("弹窗与感应设置");
+    mockSetVolume.mockClear();
+    fireEvent.wheel(window, { deltaY: -120 });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(mockSetVolume).not.toHaveBeenCalled();
   });
 
   it("displays connected headphone card immediately on startup even before first BLE battery frame", async () => {
@@ -301,5 +355,41 @@ describe("PanelView", () => {
       expect(screen.getAllByText("90%")).toHaveLength(2);
       expect(screen.getByText("30%")).toBeInTheDocument();
     });
+  });
+
+  it("focuses panel viewport on open transition, supports Escape hide, and blocks wheel while closing", async () => {
+    mockGetPaired.mockResolvedValue([]);
+    render(<PanelView />);
+
+    await waitFor(() => {
+      expect(subscribedHandlers.has("pods://panel-transition")).toBe(true);
+    });
+
+    const emitTransition = subscribedHandlers.get("pods://panel-transition")!;
+    const viewport = document.querySelector(".panel-viewport") as HTMLElement;
+    const shell = document.querySelector(".panel-shell") as HTMLElement;
+
+    act(() => {
+      emitTransition({ phase: "opening", seq: 7 });
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(viewport);
+      expect(shell.classList.contains("is-closing")).toBe(false);
+    });
+
+    // Escape key requests hide
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mockHidePanelWindow).toHaveBeenCalledTimes(1);
+
+    // Closing transition marks shell non-interactive and suppresses wheel volume changes
+    act(() => {
+      emitTransition({ phase: "closing", seq: 8 });
+    });
+    await waitFor(() => {
+      expect(shell.classList.contains("is-closing")).toBe(true);
+    });
+    mockSetVolume.mockClear();
+    fireEvent.wheel(window, { deltaY: -120 });
+    expect(mockSetVolume).not.toHaveBeenCalled();
   });
 });
